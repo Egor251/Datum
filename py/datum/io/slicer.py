@@ -40,8 +40,9 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-__all__ = ["SlicerError", "Profiles", "Choice", "Sliced", "choose", "slice_model",
-           "slicer_command", "system_dir", "parse_gcode", "BED_TYPES"]
+__all__ = ["SlicerError", "Profiles", "CuraProfiles", "Choice", "Sliced", "choose", "choose_cura", "choose_for_printer",
+           "slice_model", "slice_model_cura", "slicer_command", "curaengine_command", "cura_app_command", "cura_system_dir",
+           "system_dir", "parse_gcode", "BED_TYPES"]
 
 #: Где окно слайсера держит системные профили (их обновляет само окно).
 SYSTEM_DIR = Path("~/.config/ElegooSlicer/system")
@@ -67,13 +68,28 @@ def system_dir() -> Path:
     return Path(os.environ.get("DATUM_ELEGOO_PROFILES", SYSTEM_DIR)).expanduser()
 
 
-def slicer_command() -> list[str]:
-    """Как запустить слайсер: `DATUM_ELEGOO_SLICER` или `elegooslicer` в PATH.
+def cura_system_dir() -> Path:
+    env = os.environ.get("DATUM_CURA_RESOURCES", "").strip()
+    if env:
+        return Path(env).expanduser()
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "UltiMaker Cura" / "share" / "cura" / "resources",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "UltiMaker Cura" / "share" / "cura" / "resources",
+        Path.home() / ".local" / "share" / "cura" / "resources",
+        Path("/usr/share/cura/resources"),
+    ]
+    # versioned Windows installs: "UltiMaker Cura 5.14.1"
+    pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    for d in sorted(pf.glob("UltiMaker Cura*"), reverse=True):
+        candidates.insert(0, d / "share" / "cura" / "resources")
+    for c in candidates:
+        if c.is_dir():
+            return c
+    return candidates[-1]
 
-    `elegooslicer` у владельца — обёртка, запускающая AppImage в distrobox
-    (новее glibc); с аргументами командной строки она запускает тот же
-    консольный режим.
-    """
+
+def slicer_command() -> list[str]:
+    """??????? ElegooSlicer: `DATUM_ELEGOO_SLICER` ??? `elegooslicer` ? PATH."""
     env = os.environ.get("DATUM_ELEGOO_SLICER", "").strip()
     if env:
         return shlex.split(env)
@@ -81,11 +97,142 @@ def slicer_command() -> list[str]:
         found = shutil.which(name)
         if found:
             return [found]
-    raise SlicerError("ElegooSlicer не найден: нет `elegooslicer` в PATH и не задан "
-                      "DATUM_ELEGOO_SLICER. Нарежьте в окне слайсера файл из `export`")
+    raise SlicerError("ElegooSlicer ?? ??????: ??? `elegooslicer` ? PATH ? ?? ????? "
+                      "DATUM_ELEGOO_SLICER. ?????? ??????? ? PATH ??? ????? DATUM_ELEGOO_SLICER.")
+
+
+def curaengine_command() -> list[str]:
+    """??????? CuraEngine: `DATUM_CURAENGINE` ??? `CuraEngine`/`curaengine` ? PATH."""
+    env = os.environ.get("DATUM_CURAENGINE", "").strip()
+    if env:
+        return shlex.split(env)
+    for name in ("CuraEngine", "curaengine", "curaengine.exe"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    candidates = [
+        pf / "UltiMaker Cura" / "CuraEngine.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "UltiMaker Cura" / "CuraEngine.exe",
+        Path.home() / "AppData" / "Local" / "Programs" / "UltiMaker Cura" / "CuraEngine.exe",
+    ]
+    for d in sorted(pf.glob("UltiMaker Cura*"), reverse=True):
+        candidates.insert(0, d / "CuraEngine.exe")
+    for p in candidates:
+        if p.is_file():
+            return [str(p)]
+    raise SlicerError("CuraEngine ?? ??????: ????? DATUM_CURAENGINE ??? ?????? CuraEngine ? PATH.")
+
+
+def cura_app_command() -> list[str]:
+    """??????? Cura GUI: `DATUM_CURA_APP` ??? UltiMaker-Cura.exe/cura ? PATH."""
+    env = os.environ.get("DATUM_CURA_APP", "").strip()
+    if env:
+        return shlex.split(env)
+    for name in ("UltiMaker-Cura.exe", "UltiMaker-Cura", "cura", "cura.exe"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    pf = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    candidates = []
+    for d in sorted(pf.glob("UltiMaker Cura*"), reverse=True):
+        candidates.append(d / "UltiMaker-Cura.exe")
+    for p in candidates:
+        if p.is_file():
+            return [str(p)]
+    raise SlicerError("Cura ?? ???????: ????? DATUM_CURA_APP ??? ???????? UltiMaker Cura.")
 
 
 # ================================================================== профили
+
+class CuraProfiles:
+    """Minimal Cura definitions loader (machine/material/quality discovery)."""
+
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root or cura_system_dir()).expanduser()
+        self.def_dir = self.root / "definitions"
+        self.quality_dir = self.root / "quality"
+        self.material_dir = self.root / "materials"
+        self._def_cache: dict[str, dict] = {}
+
+    def available(self) -> bool:
+        return self.def_dir.is_dir()
+
+    def list_definitions(self) -> list[str]:
+        if not self.def_dir.is_dir():
+            return []
+        return sorted(p.stem.replace(".def", "") for p in self.def_dir.glob("*.def.json"))
+
+    def resolve_definition(self, name: str) -> dict:
+        if name in self._def_cache:
+            return dict(self._def_cache[name])
+        seen: list[str] = []
+        chain: list[dict] = []
+        cur = name
+        while cur:
+            if cur in seen:
+                raise SlicerError(f"Cura definition {name!r}: cyclic inheritance {seen + [cur]}")
+            seen.append(cur)
+            path = self.def_dir / f"{cur}.def.json"
+            if not path.is_file():
+                raise SlicerError(f"Cura definition not found: {path}")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            chain.append(data)
+            cur = str(data.get("inherits", "") or "")
+        merged: dict = {}
+        # merge metadata shallowly; settings merged by key
+        for d in reversed(chain):
+            for k, v in d.items():
+                if k == "settings" and isinstance(v, dict):
+                    base = merged.setdefault("settings", {})
+                    base.update(v)
+                elif k == "overrides" and isinstance(v, dict):
+                    base = merged.setdefault("overrides", {})
+                    base.update(v)
+                else:
+                    merged[k] = v
+        self._def_cache[name] = merged
+        return dict(merged)
+
+    def list_materials(self) -> list[str]:
+        if not self.material_dir.is_dir():
+            return []
+        return sorted(p.name for p in self.material_dir.glob("*.xml.fdm_material"))
+
+    def list_quality_profiles(self) -> list[str]:
+        if not self.quality_dir.is_dir():
+            return []
+        return sorted(str(p.relative_to(self.quality_dir)) for p in self.quality_dir.rglob("*.inst.cfg"))
+
+    def find_quality(self, *, layer: float | None = None, nozzle: float | None = None) -> str | None:
+        profiles = self.list_quality_profiles()
+        if not profiles:
+            return None
+        layer_s = f"{layer:g}" if layer is not None else None
+        nozzle_s = f"{nozzle:g}" if nozzle is not None else None
+        # prefer profiles that mention both layer and nozzle
+        for p in profiles:
+            pl = p.lower()
+            if layer_s and layer_s not in pl:
+                continue
+            if nozzle_s and nozzle_s not in pl:
+                continue
+            return p
+        for p in profiles:
+            if layer_s and layer_s in p.lower():
+                return p
+        return profiles[0]
+
+    def find_material(self, material: str) -> str | None:
+        mats = self.list_materials()
+        if not mats:
+            return None
+        m = material.lower()
+        for p in mats:
+            if m in p.lower():
+                return p
+        return None
+
 class Profiles:
     """Системные профили одного производителя, по его манифесту."""
 
@@ -168,6 +315,63 @@ def _printer_name(profile: str, nozzle: float) -> str:
     return f"{PRINTERS[model_key]} {n:g} nozzle"
 
 
+def choose_cura(*, printer_profile: str, nozzle: float, layer: float,
+                material: str, process: str | None = None,
+                filament: str | None = None, printer: dict | None = None) -> Choice:
+    """Cura profile choice (config-driven, with optional local Cura resources discovery)."""
+    printer = dict(printer or {})
+    notes: list[str] = []
+    proc = process or str(printer.get("process", f"cura-{layer:g}mm"))
+    fil = filament or str(printer.get("filament", material))
+    bed = str(printer.get("bed_type", ""))
+
+    # Try to validate definition/material against local Cura resources if available.
+    profiles = CuraProfiles()
+    if profiles.available():
+        definition = str(printer.get("cura_definition", "")).strip()
+        def_name = None
+        if definition:
+            def_name = Path(definition).stem.replace(".def", "")
+        else:
+            def_name = printer_profile
+        if def_name:
+            try:
+                profiles.resolve_definition(def_name)
+                notes.append(f"Cura definition: {def_name}")
+            except Exception as e:
+                notes.append(f"Cura definition warning: {e}")
+        q = profiles.find_quality(layer=layer, nozzle=nozzle)
+        if q and process is None:
+            proc = q
+            notes.append(f"Cura quality: {q}")
+        m = profiles.find_material(material)
+        if m and filament is None:
+            fil = m
+            notes.append(f"Cura material: {m}")
+        if not notes:
+            notes.append("Cura resources found.")
+    else:
+        notes.append("Cura resources not found locally (config-driven mode).")
+
+    return Choice(printer=printer_profile, process=proc, filament=fil, bed_type=bed, notes=tuple(notes))
+
+
+def choose_for_printer(printer: dict, *, process: str | None = None, filament: str | None = None):
+    """Unified chooser for Elegoo/Cura backends."""
+    backend = str((printer or {}).get("slicer", "elegoo")).lower()
+    printer_profile = str((printer or {}).get("profile", "elegoo-cc2-0.4"))
+    nozzle = float((printer or {}).get("nozzle", 0.4))
+    layer = float((printer or {}).get("layer", 0.2))
+    material = str((printer or {}).get("material", "PLA"))
+    if backend == "cura":
+        return None, choose_cura(printer_profile=printer_profile, nozzle=nozzle, layer=layer,
+                                 material=material, process=process, filament=filament, printer=printer)
+    profiles = Profiles()
+    choice = choose(profiles, printer_profile=printer_profile, nozzle=nozzle, layer=layer,
+                    material=material, process=process, filament=filament)
+    return profiles, choice
+
+
 def choose(profiles: Profiles, *, printer_profile: str, nozzle: float, layer: float,
            material: str, process: str | None = None,
            filament: str | None = None) -> Choice:
@@ -225,6 +429,89 @@ def choose(profiles: Profiles, *, printer_profile: str, nozzle: float, layer: fl
         notes.append(f"тип стола {bed_code} в профиле машины не сверен — оставлено "
                      f"умолчание слайсера; проверьте стол и его температуру")
     return Choice(printer, process, filament, bed, tuple(notes))
+
+
+def _parse_inst_cfg(path: Path) -> dict[str, str]:
+    """Parse Cura .inst.cfg (simple key=value sections) into flat settings dict."""
+    out: dict[str, str] = {}
+    section = ""
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if "=" in line:
+            k, _, v = line.partition("=")
+            key = k.strip()
+            val = v.strip()
+            # keep only setting-like values from values/overrides sections
+            if section in {"values", "overrides"} or (section == "" and key and not key.startswith("_")):
+                out[key] = val
+    return out
+
+
+def _parse_material_xml(path: Path) -> dict[str, str]:
+    """Very small parser for Cura .fdm_material XML settings."""
+    import xml.etree.ElementTree as ET
+    out: dict[str, str] = {}
+    try:
+        root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return out
+    # common tags
+    for tag in ("diameter", "density"):
+        el = root.find(f".//{tag}")
+        if el is not None and el.text:
+            if tag == "diameter":
+                out["material_diameter"] = el.text.strip()
+            if tag == "density":
+                out["material_density"] = el.text.strip()
+    # settings block
+    for setting in root.findall(".//setting"):
+        key = setting.attrib.get("key")
+        if key and setting.text:
+            out[key] = setting.text.strip()
+    return out
+
+
+def _flatten_definition_settings(node: dict, out: dict[str, object] | None = None) -> dict[str, object]:
+    """Collect default_value from Cura definition settings tree."""
+    if out is None:
+        out = {}
+    if not isinstance(node, dict):
+        return out
+    for k, v in node.items():
+        if not isinstance(v, dict):
+            continue
+        if "default_value" in v:
+            out[k] = v["default_value"]
+        if "children" in v and isinstance(v["children"], dict):
+            _flatten_definition_settings(v["children"], out)
+    return out
+
+
+def _collect_definition_defaults(def_path: Path, profiles: "CuraProfiles") -> dict[str, object]:
+    """Resolve definition inheritance and flatten defaults."""
+    try:
+        name = def_path.stem.replace(".def", "")
+        data = profiles.resolve_definition(name)
+    except Exception:
+        try:
+            data = json.loads(def_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    out: dict[str, object] = {}
+    settings = data.get("settings")
+    if isinstance(settings, dict):
+        _flatten_definition_settings(settings, out)
+    overrides = data.get("overrides")
+    if isinstance(overrides, dict):
+        for k, v in overrides.items():
+            if isinstance(v, dict) and "default_value" in v:
+                out[k] = v["default_value"]
+    return out
 
 
 def _first(value):
@@ -536,3 +823,125 @@ def _verify(config: dict, choice: Choice, overrides: dict) -> None:
              for k, v in wanted.items() if k not in config or not _same(config[k], v)]
     if wrong:
         raise SlicerError("нарезано не тем, что задано: " + "; ".join(wrong))
+
+
+def slice_model_cura(model: Path, out_project: Path, out_gcode: Path, *, choice: Choice,
+                     triangles: int, overrides: dict | None = None,
+                     work: Path, command: list[str] | None = None,
+                     printer: dict | None = None,
+                     timeout: float = TIMEOUT_S) -> Sliced:
+    """Slice model via CuraEngine (experimental Cura backend).
+
+    This is a minimal backend to bring Cura support to Datum's slice workflow.
+    It intentionally supports a generic/explicit configuration:
+    - printer.cura_definition: path to Cura definition JSON (required by many CuraEngine builds)
+    - printer.cura_settings: dict of key->value passed as -s key=value
+    - printer.cura_engine_args: extra CLI args list
+    """
+    printer = dict(printer or {})
+    overrides = {str(k): str(v) for k, v in (overrides or {}).items()}
+    run_dir = work / f"slice-cura-{uuid.uuid4().hex[:12]}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        gcode = run_dir / "out.gcode"
+        cmd = [*(command or curaengine_command()), "slice", "-v"]
+        profiles = CuraProfiles()
+        if profiles.root.is_dir():
+            # definitions search path helps CuraEngine resolve inherits
+            cmd += ["-d", str(profiles.def_dir)]
+            if profiles.material_dir.is_dir():
+                cmd += ["-d", str(profiles.material_dir)]
+            if profiles.quality_dir.is_dir():
+                cmd += ["-d", str(profiles.quality_dir)]
+
+        # definition (-j)
+        definition = str(printer.get("cura_definition", "")).strip()
+        def_path: Path | None = None
+        if definition:
+            dp = Path(definition).expanduser()
+            if dp.is_file():
+                def_path = dp
+            elif profiles.available():
+                cand = profiles.def_dir / f"{definition.replace('.def.json','')}.def.json"
+                if cand.is_file():
+                    def_path = cand
+        elif profiles.available():
+            # try profile name
+            cand = profiles.def_dir / f"{str(printer.get('profile','')).replace('.def.json','')}.def.json"
+            if cand.is_file():
+                def_path = cand
+        if def_path is not None:
+            cmd += ["-j", str(def_path)]
+
+        # load settings from selected quality/material (best effort)
+        settings: dict[str, str] = {}
+        qname = choice.process
+        if profiles.available() and qname:
+            qpath = profiles.quality_dir / qname
+            if qpath.is_file():
+                settings.update(_parse_inst_cfg(qpath))
+        mname = choice.filament
+        if profiles.available() and mname:
+            mpath = profiles.material_dir / mname
+            if mpath.is_file():
+                if mpath.suffix.lower() == ".cfg":
+                    settings.update(_parse_inst_cfg(mpath))
+                else:
+                    settings.update(_parse_material_xml(mpath))
+
+        # basic settings from datum printer config
+        layer = printer.get("layer")
+        if layer is not None:
+            settings.setdefault("layer_height", str(layer))
+        nozzle = printer.get("nozzle")
+        if nozzle is not None:
+            settings.setdefault("line_width", str(nozzle))
+            settings.setdefault("machine_nozzle_size", str(nozzle))
+        infill = printer.get("infill")
+        if infill is not None:
+            try:
+                infill_v = float(infill) * 100 if float(infill) <= 1 else float(infill)
+                settings.setdefault("infill_sparse_density", str(infill_v))
+            except ValueError:
+                pass
+        for k, v in (printer.get("cura_settings") or {}).items():
+            settings[str(k)] = str(v)
+        for k, v in overrides.items():
+            settings[str(k)] = str(v)
+
+        for k, v in settings.items():
+            cmd += ["-s", f"{k}={v}"]
+        extra = printer.get("cura_engine_args") or []
+        if isinstance(extra, list):
+            cmd += [str(x) for x in extra]
+        cmd += ["-l", str(model), "-o", str(gcode)]
+
+        done = _run(cmd, run_dir, timeout)
+        if not gcode.is_file():
+            err = (done.stderr or b"").decode("utf-8", "replace")
+            out = (done.stdout or b"").decode("utf-8", "replace")
+            tail = [l for l in (err + "\n" + out).splitlines() if l.strip()][-8:]
+            hint = " (??????? cura_definition/cura_settings; ??? CuraEngine 5 ????? ???????????? ?????? definition bundle)" 
+            raise SlicerError("CuraEngine ?? ?????? G-code: " + " / ".join(tail) + hint)
+        config = parse_gcode(gcode)
+        warnings: tuple[str, ...] = ()
+        try:
+            grams = float(config.get("total filament used [g]", "0") or 0)
+            layers = int(float(config.get("total layers count", "0") or 0))
+        except ValueError:
+            grams, layers = 0.0, 0
+        # grams/layers may be missing depending on CuraEngine flavor; don't hard-fail.
+        out_project.parent.mkdir(parents=True, exist_ok=True)
+        # no project 3mf from CuraEngine CLI; keep source model as project artifact
+        if out_project.suffix.lower() == ".3mf" and model.suffix.lower() == ".3mf":
+            shutil.copy2(model, out_project)
+        else:
+            out_project.write_bytes(model.read_bytes())
+        os.replace(gcode, out_gcode)
+        return Sliced(
+            project=out_project, gcode=out_gcode, choice=choice, overrides=overrides,
+            time=config.get("estimated printing time (normal mode)", "?"),
+            grams=grams, layers=layers,
+            triangles=triangles, warnings=warnings, config=config)
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
