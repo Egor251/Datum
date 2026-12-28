@@ -321,18 +321,32 @@ async def slice_parts(
         from datum.checks.dfam import DEFAULT_STEP, support_volume
         from datum.geom.measure import extents
         from datum.io.export import on_bed, safe_name, write_3mf
-        from datum.io.slicer import Profiles, SlicerError, choose, slice_model, slicer_command
+        from datum.io.slicer import Profiles, SlicerError, choose, slice_model, slicer_command, curaengine_command
 
         pr = open_project(project)
         printer = pr.manifest.get("printer", {})
+        backend = str(printer.get("slicer", "elegoo")).lower()
         try:
-            command = slicer_command()
-            profiles = Profiles()
-            choice = choose(profiles, printer_profile=str(printer.get("profile", "elegoo-cc2-0.4")),
-                            nozzle=float(printer.get("nozzle", 0.4)),
-                            layer=float(printer.get("layer", 0.2)),
-                            material=str(printer.get("material", "PLA")),
-                            process=process, filament=filament)
+            if backend == "cura":
+                command = curaengine_command()
+                profiles = None
+                # minimal choice for Cura backend (profile system differs from Elegoo)
+                from datum.io.slicer import Choice
+                choice = Choice(
+                    printer=str(printer.get("profile", "cura")),
+                    process=process or "cura-default",
+                    filament=filament or str(printer.get("material", "PLA")),
+                    bed_type=str(printer.get("bed_type", "")),
+                    notes=("Cura backend (experimental): ?????????? CuraEngine/????????? ????????.",),
+                )
+            else:
+                command = slicer_command()
+                profiles = Profiles()
+                choice = choose(profiles, printer_profile=str(printer.get("profile", "elegoo-cc2-0.4")),
+                                nozzle=float(printer.get("nozzle", 0.4)),
+                                layer=float(printer.get("layer", 0.2)),
+                                material=str(printer.get("material", "PLA")),
+                                process=process, filament=filament)
         except SlicerError as e:
             return _err(str(e))
         names, skipped = _printed_names(pr, parts)
@@ -372,9 +386,16 @@ async def slice_parts(
             merged = {**part_over, **(overrides or {})} or None
             try:
                 stem = f"{safe_name(name)}_{material}"
-                cut = slice_model(model.path, out_dir / f"{stem}.3mf", out_dir / f"{stem}.gcode",
-                                  profiles=profiles, choice=choice, triangles=model.triangles,
-                                  overrides=merged, work=work, command=command)
+                if backend == "cura":
+                    from datum.io.slicer import slice_model_cura
+                    cut = slice_model_cura(model.path, out_dir / f"{stem}.3mf", out_dir / f"{stem}.gcode",
+                                           choice=choice, triangles=model.triangles,
+                                           overrides=merged, work=work, command=command,
+                                           printer=printer)
+                else:
+                    cut = slice_model(model.path, out_dir / f"{stem}.3mf", out_dir / f"{stem}.gcode",
+                                      profiles=profiles, choice=choice, triangles=model.triangles,
+                                      overrides=merged, work=work, command=command)
             except SlicerError as e:
                 return _err(f"{name}: {e}")
             finally:
@@ -437,3 +458,49 @@ async def slice_parts(
                 "parts": result_parts, "skipped": skipped, "report": "\n".join(lines)}
 
     return _guard(run)
+
+
+@op("open_in_cura", cli_name="open-cura", group="??????",
+    isolate=True, danger="read", memory_headroom_mb=2048,
+    title="??????? ? Cura",
+    summary="?????????????? 3MF ?????? ? ??????? ? UltiMaker Cura (GUI).",
+    exit_code=lambda r: 1 if r.get("error") else 0)
+async def open_in_cura(
+    project: Project,
+    parts: Annotated[list[str] | None, Arg(help="??????; ????? = ??? ????????", metavar="??????")] = None,
+) -> dict[str, Any]:
+    def run():
+        import subprocess
+        from datum.io.export import on_bed, safe_name, write_3mf
+        from datum.io.slicer import SlicerError, cura_app_command
+
+        pr = open_project(project)
+        try:
+            command = cura_app_command()
+        except SlicerError as e:
+            return _err(str(e))
+        names, skipped = _printed_names(pr, parts)
+        if not names:
+            return _err("?????? ????????: " + _skipped_line(skipped))
+        built = pr.build(names)
+        broken = [r.line() for r in built.values() if not r.ok]
+        if broken:
+            return _err("?? ????????? ? ??????? ??????:\n" + "\n".join(broken))
+        out_dir = pr.root / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        files = []
+        for name, r in built.items():
+            up = pr.parts[name].print_up
+            placed = on_bed(r.solid, up, pr.bed)
+            path = out_dir / f"{safe_name(name)}.3mf"
+            write_3mf(path, placed, title=name, description="Datum export for Cura")
+            files.append(path)
+        try:
+            subprocess.Popen([*command, *[str(f) for f in files]], cwd=str(pr.root))
+        except OSError as e:
+            return _err(f"?? ??????? ????????? Cura: {e}")
+        lines = [f"??????? ? Cura: {', '.join(f.name for f in files)}"]
+        if skipped:
+            lines.append(_skipped_line(skipped))
+        return {"ok": True, "text": "\n".join(lines), "result": {"files": [str(f) for f in files], "skipped": [p for p, _ in skipped]}}
+    return await asyncio.to_thread(run)
