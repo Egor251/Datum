@@ -34,25 +34,43 @@ def free_port(host: str = "127.0.0.1") -> int:
         return int(s.getsockname()[1])
 
 
+def _pid_alive(pid: int) -> bool:
+    """Check whether a process is alive (cross-platform)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+        if not handle:
+            return False
+        try:
+            STILL_ACTIVE = 259
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) == 0:
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    # POSIX: if parent died we get reparented (init/subreaper)
+    try:
+        return os.getppid() == pid
+    except Exception:
+        return True
+
+
 def watch_parent(parent_pid: int, period: float = 1.0) -> None:
-    """Умереть вместе с родителем.
-
-    Полагаться на то, что оболочка приберёт за собой, нельзя: её саму могут
-    убить сигналом, и тогда обработчики выхода не выполняются вовсе. Проверено
-    на практике — после прогонов накопилось 27 осиротевших серверов, каждый со
-    своим портом и процессами сборки.
-
-    Признак сиротства на Linux надёжен и дёшев: у потерявшего родителя процесса
-    меняется `getppid()` — его усыновляет init или ближайший сборщик. Дальше
-    посылаем себе SIGTERM, а не `os._exit`: uvicorn по нему гасит соединения и
-    снимает незавершённые задания, и это занимает полсекунды.
-    """
+    """Stop server when parent process is gone."""
 
     def loop() -> None:
         while True:
             time.sleep(period)
-            if os.getppid() != parent_pid:
-                os.kill(os.getpid(), signal.SIGTERM)
+            if not _pid_alive(parent_pid):
+                try:
+                    os.kill(os.getpid(), getattr(signal, "SIGTERM", signal.SIGINT))
+                except Exception:
+                    os._exit(0)
                 return
 
     thread = threading.Thread(target=loop, name="datum-parent-watch", daemon=True)

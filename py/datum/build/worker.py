@@ -29,7 +29,10 @@ from __future__ import annotations
 import json
 import os
 import pickle
-import resource
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None  # type: ignore[assignment]
 import signal
 import struct
 import tempfile
@@ -338,6 +341,8 @@ def limits_for(kwargs: dict, base: WorkerLimits, *,
 
 # ------------------------------------------------------------------ в дочернем
 def _apply_limits(limits: WorkerLimits) -> None:
+    if resource is None:
+        return  # Windows: rlimits not available
     def setrl(what, soft, hard=None):
         try:
             cur_soft, cur_hard = resource.getrlimit(what)
@@ -346,14 +351,17 @@ def _apply_limits(limits: WorkerLimits) -> None:
                 soft = min(soft, cur_hard)
                 hard = min(hard, cur_hard)
             resource.setrlimit(what, (soft, hard))
-        except (ValueError, OSError):            # pragma: no cover
-            pass                                  # предел недоступен — не повод падать
+        except (ValueError, OSError, AttributeError):  # pragma: no cover
+            pass
 
-    setrl(resource.RLIMIT_AS, limits.memory_limit_mb() * 1024 * 1024)
-    setrl(resource.RLIMIT_CPU, limits.cpu_seconds)
-    setrl(resource.RLIMIT_FSIZE, limits.file_size_mb * 1024 * 1024)
-    setrl(resource.RLIMIT_NOFILE, limits.open_files)
-    setrl(resource.RLIMIT_CORE, 0)                # дампы ядра нам не нужны
+    try:
+        setrl(resource.RLIMIT_AS, limits.memory_limit_mb() * 1024 * 1024)
+        setrl(resource.RLIMIT_CPU, limits.cpu_seconds)
+        setrl(resource.RLIMIT_FSIZE, limits.file_size_mb * 1024 * 1024)
+        setrl(resource.RLIMIT_NOFILE, limits.open_files)
+        setrl(resource.RLIMIT_CORE, 0)
+    except Exception:
+        pass
 
 
 def _block_network() -> None:
@@ -579,39 +587,72 @@ class BuildWorker:
     # ------------------------------------------------------------ управление
     def start(self) -> "BuildWorker":
         if self.pid is not None:                 # pragma: no cover
-            raise RuntimeError("уже запущен")
+            raise RuntimeError("worker already started")
 
-        # Проверяем ДО fork: иначе потомок умрёт при старте с MemoryError,
-        # и понять, что дело в пределе, а не в скрипте детали, будет нельзя.
         occupied = current_vsize_mb()
-        self._inherited_mb = occupied           # с этим потомок родится
+        self._inherited_mb = occupied
         resolved = self.limits.memory_limit_mb()
-        if occupied and resolved < occupied + 128:
+        if occupied and resolved < occupied + 128 and hasattr(os, "fork"):
             raise LimitTooLow(
-                f"предел памяти {resolved} МБ ниже того, что уже "
-                f"занимает сам интерпретатор ({occupied:.0f} МБ виртуального "
-                f"пространства: столько резервируют numpy, manifold3d и прочие). "
-                f"Возьмите хотя бы {int(occupied) + 512} МБ")
-        # В потомок уходит РАЗРЕШЁННЫЙ предел: подбирать его после fork поздно —
-        # там уже другое адресное пространство, и число вышло бы другим.
+                f"Memory limit {resolved} MB is too low for current process ({occupied:.0f} MB). "
+                f"Try at least {int(occupied) + 512} MB")
         self.limits = replace(self.limits, memory_mb=resolved)
 
         self._dir = Path(tempfile.mkdtemp(prefix="datum-worker-"))
         self._out = self._dir / "result.bin"
         self._started = time.perf_counter()
+
+        if not hasattr(os, "fork"):
+            # Windows fallback: run in a background thread (no fork isolation).
+            import threading
+            self._thread_result = None
+            self._thread_done = threading.Event()
+            self.pid = -1  # marker: thread mode
+            out = str(self._out)
+            def _run():
+                global _STAGE_FILE
+                _STAGE_FILE = str(Path(out).with_name("stage.txt"))
+                _STAGES.clear()
+                try:
+                    payload, mesh = self.fn(*self.args, **self.kwargs)
+                    payload = dict(payload)
+                    payload["ms"] = (time.perf_counter() - self._started) * 1000
+                    _write_payload(Path(out), payload, mesh)
+                    self._thread_result = 0
+                except MemoryError:
+                    try:
+                        _write_payload(Path(out), {"status":"error","error":{"reason":"memory","message":"out of memory"}}, b"")
+                    except Exception:
+                        pass
+                    self._thread_result = 3
+                except BaseException as e:
+                    try:
+                        _write_payload(Path(out), {"status":"error","error":{"reason":type(e).__name__,"message":str(e)}}, b"")
+                    except Exception:
+                        pass
+                    self._thread_result = 1
+                finally:
+                    self._thread_done.set()
+            t = threading.Thread(target=_run, daemon=True)
+            self._thread = t
+            t.start()
+            return self
+
         parent = os.getpid()
         pid = os.fork()
         if pid == 0:
             _child(self.fn, self.args, self.kwargs, str(self._out), self.limits,
                    parent_pid=parent)
-            os._exit(99)                          # pragma: no cover — сюда не доходит
+            os._exit(99)                          # pragma: no cover
         self.pid = pid
         return self
 
     def cancel(self) -> None:
-        """Отменить: сперва SIGTERM, потом, если не помогло, SIGKILL."""
+        """Cancel worker."""
         self._cancelled = True
-        self._signal_group(signal.SIGTERM)
+        if getattr(self, "_thread", None) is not None:
+            return  # can't force-kill a thread
+        self._signal_group(getattr(signal, "SIGTERM", signal.SIGINT))
 
     def _signal_group(self, sig: int) -> None:
         if self.pid is None:
@@ -640,9 +681,26 @@ class BuildWorker:
         return None                               # pragma: no cover
 
     def wait(self) -> WorkerOutcome:
-        """Дождаться результата, соблюдая пределы по времени."""
+        """Wait for worker to finish."""
         if self.pid is None:                      # pragma: no cover
-            raise RuntimeError("не запущен")
+            raise RuntimeError("worker not started")
+
+        # Windows/thread mode
+        if getattr(self, "_thread", None) is not None:
+            deadline = self._started + self.limits.wall_seconds
+            while not self._thread_done.wait(timeout=0.05):
+                if self._cancelled or time.perf_counter() >= deadline:
+                    self._cancelled = True
+                    break
+            self._thread.join(timeout=self.limits.grace_seconds)
+            ms = (time.perf_counter() - self._started) * 1000
+            code = self._thread_result if self._thread_done.is_set() else None
+            if not self._thread_done.is_set():
+                return WorkerOutcome(status="timeout", payload={}, ms=ms, exit_code=code,
+                                     message=f"worker timed out after {self.limits.wall_seconds:g}s (thread mode)")
+            outcome = self._collect(code, ms, timed_out=False)
+            self._cleanup()
+            return outcome
 
         deadline = self._started + self.limits.wall_seconds
         code: int | None = None
@@ -760,7 +818,24 @@ class BuildWorker:
 
 def run_in_worker(fn, *args, limits: WorkerLimits | None = None,
                   **kwargs) -> WorkerOutcome:
-    """Запустить и дождаться. `fn` обязана вернуть (словарь, байты меша)."""
+    """Run fn in worker. fn must return (payload, mesh_bytes). On Windows runs in-process (no fork)."""
+    if not hasattr(os, "fork"):
+        started = time.perf_counter()
+        try:
+            payload, mesh = fn(*args, **kwargs)
+            payload = dict(payload)
+            ms = (time.perf_counter() - started) * 1000
+            if payload.get("status") == "ok":
+                return WorkerOutcome(status="ok", payload=payload, mesh=mesh or b"", ms=ms, exit_code=0)
+            err = payload.get("error", {})
+            return WorkerOutcome(status="error", payload=payload, ms=ms, exit_code=1,
+                                 message=f"{err.get('reason','')}: {err.get('message','')}")
+        except MemoryError:
+            ms = (time.perf_counter() - started) * 1000
+            return WorkerOutcome(status="error", payload={"status":"error","error":{"reason":"memory","message":"out of memory"}}, ms=ms, exit_code=3, message="memory")
+        except BaseException as e:
+            ms = (time.perf_counter() - started) * 1000
+            return WorkerOutcome(status="error", payload={"status":"error","error":{"reason":type(e).__name__,"message":str(e)}}, ms=ms, exit_code=1, message=f"{type(e).__name__}: {e}")
     return wait_or_cancel(BuildWorker(fn, args, kwargs, limits=limits).start())
 
 

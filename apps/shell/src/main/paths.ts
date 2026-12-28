@@ -5,9 +5,17 @@ import * as path from "node:path";
 /** Корень репозитория: apps/shell/dist/main/… → четыре уровня вверх. */
 export const repoRoot = path.resolve(__dirname, "..", "..", "..", "..");
 
-export const pythonExe = process.env.DATUM_PYTHON
-  ? path.resolve(process.env.DATUM_PYTHON)
-  : path.join(repoRoot, ".venv", "bin", "python");
+function defaultPythonExe(): string {
+  if (process.env.DATUM_PYTHON) return path.resolve(process.env.DATUM_PYTHON);
+  const win = path.join(repoRoot, ".venv", "Scripts", "python.exe");
+  if (process.platform === "win32" && fs.existsSync(win)) return win;
+  const unix = path.join(repoRoot, ".venv", "bin", "python");
+  if (fs.existsSync(unix)) return unix;
+  // fallback: system python
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+export const pythonExe = defaultPythonExe();
 
 export const uiDist = path.join(repoRoot, "apps", "ui", "dist");
 
