@@ -25,25 +25,25 @@ READY_MARKER = "DATUM_READY"
 
 
 def handshake_dir() -> Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or "/tmp"
+    base = os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("TMPDIR") or os.environ.get("TEMP") or "/tmp"
     d = Path(base) / "datum"
     d.mkdir(parents=True, exist_ok=True)
     try:
         d.chmod(0o700)
     except OSError:                               # pragma: no cover
         pass
-    # Каталог обязан быть НАШИМ и закрытым. Без XDG_RUNTIME_DIR это /tmp/datum:
-    # чужой, созданный заранее, позволил бы подменить объявление сервера (агент
-    # пошёл бы на чужой порт) или подложить ссылку под запись токена.
     st = d.lstat()
     import stat as _stat
 
-    if (_stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.getuid() or st.st_mode & 0o077):
-        raise PermissionError(
-            f"каталог рукопожатия {d} не наш или открыт другим (владелец {st.st_uid}, "
-            f"права {_stat.S_IMODE(st.st_mode):o}) — токен туда не пишется. Задайте "
-            f"XDG_RUNTIME_DIR или уберите этот каталог")
+    if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"Handshake dir {d} is not a safe directory")
+    # POSIX ownership/permission check; skip on Windows.
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        if st.st_uid != getuid() or st.st_mode & 0o077:
+            raise PermissionError(
+                f"Handshake dir {d} has unsafe ownership/mode (uid={st.st_uid}, "
+                f"mode={_stat.S_IMODE(st.st_mode):o})")
     return d
 
 
@@ -53,7 +53,9 @@ def write_handshake(*, port: int, token: str, project: str,
     payload = {"port": port, "token": token, "pid": os.getpid(), "project": project}
     # Создаём файл сразу с правами 0600: между созданием и chmod иначе есть
     # окно, в которое токен может прочитать кто угодно.
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+    fd = os.open(target, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False)
     return target
@@ -100,12 +102,14 @@ def _servers_dir() -> Path:
     st = d.lstat()
     import stat as _stat
 
-    if (_stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.getuid() or st.st_mode & 0o077):
-        raise PermissionError(
-            f"каталог рукопожатия {d} не наш или открыт другим (владелец {st.st_uid}, "
-            f"права {_stat.S_IMODE(st.st_mode):o}) — токен туда не пишется. Задайте "
-            f"XDG_RUNTIME_DIR или уберите этот каталог")
+    if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"Handshake dir {d} is not a safe directory")
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        if st.st_uid != getuid() or st.st_mode & 0o077:
+            raise PermissionError(
+                f"Handshake dir {d} has unsafe ownership/mode (uid={st.st_uid}, "
+                f"mode={_stat.S_IMODE(st.st_mode):o})")
     return d
 
 
