@@ -123,13 +123,20 @@ def _first(v):
 
 
 def from_profiles(printer: Mapping[str, Any]) -> tuple[dict, dict]:
-    """Базовые числа из профилей слайсера для принтера datum.toml.
-
-    Возвращает (значения, источники). Профилей нет или принтер не знаком —
-    `FALLBACK` с источником «умолчание (профиль не найден: …)».
-    """
+    """??????? ???????? ?? ???????? ???????? ??? ???????? datum.toml."""
     try:
-        from datum.io.slicer import Profiles, choose
+        from datum.io.slicer import Profiles, choose, choose_cura
+
+        backend = str(printer.get("slicer", "elegoo")).lower()
+        if backend == "cura":
+            choice = choose_cura(printer_profile=str(printer.get("profile", "cura")),
+                                 nozzle=float(printer.get("nozzle", 0.4)),
+                                 layer=float(printer.get("layer", 0.2)),
+                                 material=str(printer.get("material", "PLA")),
+                                 printer=dict(printer))
+            values = dict(FALLBACK)
+            tag = f"Cura backend ({choice.process} / {choice.filament})"
+            return values, {k: tag for k in values}
 
         profiles = Profiles()
         choice = choose(profiles, printer_profile=str(printer.get("profile", "elegoo-cc2-0.4")),
@@ -138,9 +145,9 @@ def from_profiles(printer: Mapping[str, Any]) -> tuple[dict, dict]:
                         material=str(printer.get("material", "PLA")))
         proc = profiles.resolve("process", choice.process)
         fil = profiles.resolve("filament", choice.filament)
-    except Exception as e:                     # нет профилей, незнакомый принтер или пластик
+    except Exception as e:
         why = str(e).split("\n")[0][:160]
-        return dict(FALLBACK), {k: f"умолчание (профиль не найден: {why})" for k in FALLBACK}
+        return dict(FALLBACK), {k: f"?? ????????? (??????? ??????????: {why})" for k in FALLBACK}
 
     def num(d, key, fallback):
         try:
@@ -161,7 +168,7 @@ def from_profiles(printer: Mapping[str, Any]) -> tuple[dict, dict]:
         "density_g_cm3": num(fil, "filament_density", FALLBACK["density_g_cm3"]),
         "pattern": str(_first(proc.get("sparse_infill_pattern", FALLBACK["pattern"]))),
     }
-    tag = f"профиль {choice.process} / {choice.filament}"
+    tag = f"??????? {choice.process} / {choice.filament}"
     return values, {k: tag for k in values}
 
 
