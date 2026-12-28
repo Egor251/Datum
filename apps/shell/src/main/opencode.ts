@@ -100,10 +100,20 @@ export class OpenCodeChat {
       "",
       `You are running inside the Datum desktop app for project: ${endpoint.project}`,
       "",
-      "- Use the `datum` MCP server tools for project/CAD/geometry/print tasks in this project.",
-      "- Do not use FreeCAD/other CAD tools unless the user explicitly asks for them.",
-      "- Project files (parts/, params/, NOTES.md, datum.toml) are in the project directory.",
-      "- If the user asks to create/edit a model/part in this project, use Datum MCP tools and project workflow.",
+      "Use the `datum` MCP server for Datum project actions (params, parts, build/check/export, views).",
+      "In OpenCode Code Mode, discover tools with `search({namespace:\"datum\"})` and call them as `tools.datum[\"tool_name\"]({...})`.",
+      "",
+      "Minimal workflow (prefer this, avoid exploratory shell loops):",
+      "1) Understand state: `project_info` / `params_list` / `project_brief` (only if needed).",
+      "2) Change params: `param_set` / `param_set_many`.",
+      "3) Create or edit part code in `parts/<name>.py` (normal file edit). Keep parts parametric (`from params import ...`), use `@part(...)`, return `centre_on_bed(body)`.",
+      "4) Build: `part_build` or `build`.",
+      "5) Validate: `check_run` (or `check_list` then `check_run`).",
+      "6) Show result: `part_view` / `part_views` / `scene_view` when useful.",
+      "",
+      "- Do NOT run `datum` CLI via shell when an MCP tool exists.",
+      "- Do not use FreeCAD/Inventor/Sculta/KiCad MCPs unless the user explicitly asks.",
+      "- Web search (serper) is allowed when needed.",
     ].join("\n");
     fs.writeFileSync(contextPath, context, { mode: 0o600, flag: "wx" });
     instructions.push(contextPath);
@@ -172,7 +182,7 @@ export class OpenCodeChat {
       if (opts.agent) { args.push("--agent", opts.agent); }
       // Inject Datum project context so the agent prefers Datum MCP by default.
       const finalPrompt =
-        `[Контекст Datum: текущий проект ${endpoint.project}. Для задач по моделям/деталям/печати в этом проекте используй MCP сервер \`datum\` (его инструменты). Сторонние CAD MCP в этом запуске Datum отключены по умолчанию, чтобы не путать рабочий процесс; web search (serper) доступен. Если пользователю нужно посмотреть/перенести что-то из FreeCAD/KiCad, сначала уточни.]\n\n${prompt}`;
+        `[???????? Datum: ?????? ${endpoint.project}. ????????? MCP ?????? \`datum\` ??? ???????? Datum (? Code Mode: search({namespace:"datum"}) ????? tools.datum["..."](...)). ?? ????????? shell ??? datum CLI, ???? ???? MCP ??????????. ?? ????????? FreeCAD/Inventor/Sculta/KiCad MCP ??? ?????? ???????. ??? ????? ??????: param_set -> ?????? parts/*.py -> part_build/build -> check_run -> part_view.]\n\n${prompt}`;
       args.push(finalPrompt);
 
       const proc = spawn(command, args, {
