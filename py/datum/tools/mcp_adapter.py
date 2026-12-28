@@ -64,7 +64,7 @@ assembly.yaml (порядок сборки и способ постановки)
 
 
 Quickstart for weak/small models (minimize tool calls):
-- New simple part: (1) `param_set` (or `param_set_many`) if dimensions needed; (2) create/edit `parts/<name>.py` with `@part("name")` and `return centre_on_bed(body)`; (3) `part_build` or `build`; (4) `check_run`; (5) `part_view` for preview.
+- New simple part: (1) `param_set` (or `param_set_many`) if dimensions needed; (2) `part_scaffold` (or create/edit `parts/<name>.py` with `@part("name")` and `return centre_on_bed(body)`); (3) `part_build` or `build`; (4) `check_run`; (5) `part_view` for preview.
 - Use Datum MCP tools instead of shell/CLI (`datum ...`) when a tool exists.
 - Do not explore blindly: start with `project_info`/`params_list` only if needed.
 - For one cube: one param set + one part file + one build + one check is enough.
