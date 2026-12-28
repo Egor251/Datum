@@ -26,6 +26,7 @@ import type { AgentKind } from "../../../shell/src/main/agent-settings";
 import { useDoc } from "../store/doc";
 import { useUi } from "../store/ui";
 import { AGENT_LABELS, agentBridge } from "../transport/agent";
+import { OpenCodeChatPanel } from "./OpenCodeChat";
 
 /** Шрифт терминала: тот же моноширинный, что у чисел в окне. */
 const MONO = '"JetBrains Mono Variable", "DejaVu Sans Mono", monospace';
@@ -66,7 +67,8 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   const [exited, setExited] = useState<number | null>(null);
   const [request, setRequest] = useState<"start" | "attach" | null>(null);
   const [ready, setReady] = useState(false);
-  const wantsTerminal = request !== null || ready;
+  const [chatMode, setChatMode] = useState(false);
+  const wantsTerminal = request !== null || ready || chatMode;
   const ask = useUi((s) => s.agentAsk);
   const state = useUi((s) => s.agent);
   const defaultAgent = useUi((s) => s.defaultAgent);
@@ -75,12 +77,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
 
   const cleanupRef = useRef<(() => void) | null>(null);
 
-  // Просьба снаружи — «Агент» в строке состояния или меню.
-  useEffect(() => {
-    if (ask > 0) setRequest("start");
-  }, [ask]);
-
-  // Восстановление окна подключается только к уже живому терминалу.
+  // Detect running agent / default agent.
   useEffect(() => {
     const agent = agentBridge();
     let active = true;
@@ -90,6 +87,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
     void agent?.status().then((s) => {
       if (!active || !s.running) return;
       setKind(s.kind);
+      if (s.kind === "opencode") { setChatMode(true); return; }
       setRequest((before) => before ?? "attach");
     }).catch(() => undefined);
     return () => { active = false; };
@@ -124,6 +122,8 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
       fitRef.current = fit;
 
       term.onData((data) => agent.write(data));
+      const grabFocus = () => term.focus();
+      host.addEventListener("pointerdown", grabFocus);
       const offData = agent.onData((chunk) => term.write(chunk));
       const offExit = agent.onExit((code) => {
         term.writeln(`\r\n\x1b[90m— агент завершился, код ${code} —\x1b[0m`);
@@ -146,6 +146,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
 
       cleanupRef.current = () => {
         observer.disconnect();
+        host.removeEventListener("pointerdown", grabFocus);
         offData();
         offExit();
         term.dispose();
@@ -162,8 +163,30 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   // разговор с агентом обязан пережить случайное нажатие на «скрыть».
   useEffect(() => () => cleanupRef.current?.(), []);
 
+  // OpenCode: native chat UI, no PTY/xterm. Show immediately when selected.
+  useEffect(() => {
+    if (!visible) return;
+    if (defaultAgent !== "opencode") return;
+    setRequest(null);
+    setProblem(null);
+    setExited(null);
+    setChatMode(true);
+    setKind("opencode");
+    setAgent("running");
+  }, [visible, defaultAgent, setAgent]);
+
+  // If switched away from OpenCode, leave chat mode.
+  useEffect(() => {
+    if (defaultAgent === "opencode") return;
+    if (chatMode) {
+      setChatMode(false);
+      setAgent("idle");
+    }
+  }, [defaultAgent, chatMode, setAgent]);
+
   useEffect(() => {
     if (!visible || !ready || !request) return;
+    if (defaultAgent === "opencode") return;
     const term = termRef.current;
     const fit = fitRef.current;
     const agent = agentBridge();
@@ -190,8 +213,20 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
           return;
         }
         setKind(result.kind);
+        if ((result as any).chat) {
+          setChatMode(true);
+          setAgent("idle");
+          started.current = false;
+          return;
+        }
+        if ((result as any).external) {
+          term.writeln(`\r\n\x1b[90m- ${AGENT_LABELS[result.kind]} opened in external terminal -\x1b[0m`);
+          setAgent("idle");
+          started.current = false;
+          return;
+        }
         if (result.backlog !== undefined) {
-          // Восстановить экран и попросить TUI перерисоваться под новый размер.
+          // ???????????? ????? ???? ????? TUI ?????????????? ???? ?????.
           term.reset();
           term.write(result.backlog);
           agent.resize(term.cols, Math.max(5, term.rows - 1));
@@ -201,7 +236,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
         }
         setAgent("running");
         term.focus();
-      }).catch((e: unknown) => {
+      }).catch((e: unknown) => {      }).catch((e: unknown) => {
         fail(e instanceof Error ? e.message : String(e));
       });
     }, 40);
@@ -216,8 +251,16 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
     return () => window.clearTimeout(id);
   }, [visible, ready, state]);
 
+  // ???? ????? ??????? (Alt+Tab / ????) ? ?????????? ????? ?????????.
+  useEffect(() => {
+    if (!visible || !ready || state !== "running") return;
+    const refocus = () => termRef.current?.focus();
+    window.addEventListener("focus", refocus);
+    return () => window.removeEventListener("focus", refocus);
+  }, [visible, ready, state]);
+
   const available = Boolean(agentBridge());
-  const intro = (state === "idle" || state === "failed") && request === null;
+  const intro = !chatMode && defaultAgent !== "opencode" && (state === "idle" || state === "failed") && request === null;
 
   return (
     <div className="terminal" style={{ display: visible ? "flex" : "none" }}>
@@ -248,10 +291,16 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
           </button>
         </div>
       )}
+      {chatMode && agentBridge() && (
+        <div style={{ flex: 1, minHeight: 0, display: wantsTerminal && !intro ? "flex" : "none", flexDirection: "column" }}>
+          <OpenCodeChatPanel agent={agentBridge()!} visible={visible && wantsTerminal && !intro} />
+        </div>
+      )}
       <div
         ref={hostRef}
         className="terminal-host"
-        style={{ display: wantsTerminal && !intro ? "block" : "none" }}
+        tabIndex={0}
+        style={{ display: !chatMode && wantsTerminal && !intro ? "block" : "none" }}
         onMouseDown={() => termRef.current?.focus()}
       />
     </div>

@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { Agent, AGENT_LABELS } from "./agent";
+import { OpenCodeChat, listOpencodeModels } from "./opencode";
 import { loadAgentSettings, saveAgentSettings } from "./agent-settings";
 import { ARCHIVE_SUFFIX, archiveFromArgv, unpackArchive } from "./archive";
 import { Backend, type Handshake } from "./backend";
@@ -35,6 +36,7 @@ const gpuMode = chooseGpu(app);
 
 let backend = new Backend();
 const agent = new Agent();
+const ocChat = new OpenCodeChat();
 let handshake: Handshake | null = null;
 let win: BrowserWindow | null = null;
 /** Происхождение окна — меняется вместе с сервером при открытии другого проекта. */
@@ -138,7 +140,7 @@ async function switchProject(
     if (!keepAgent) await saveThumb();
     // Тот же проект после гибели сервера — агент остаётся: его MCP-клиент
     // выбирает сервер на каждый вызов и найдёт новый по объявлению проекта.
-    if (!keepAgent) agent.stop();
+    if (!keepAgent) { agent.stop(); ocChat.reset(); }
     const previous = backend;
     backend = next;
     handshake = shake;
@@ -397,7 +399,65 @@ ipcMain.handle("datum:agent:context", () => {
 ipcMain.on("datum:agent:write", (_event, data: string) => agent.write(data));
 ipcMain.on("datum:agent:resize", (_event, cols: number, rows: number) =>
   agent.resize(cols, rows));
-ipcMain.on("datum:agent:stop", () => agent.stop());
+ipcMain.on("datum:agent:stop", () => { agent.stop(); ocChat.abort(); });
+
+
+ipcMain.handle("datum:opencode:send", (event, prompt: unknown, opts?: unknown) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "Пустой запрос." };
+  const o = (opts && typeof opts === "object") ? (opts as Record<string, unknown>) : {};
+  const model = typeof o.model === "string" && o.model.trim() ? o.model.trim() : undefined;
+  const agent = typeof o.agent === "string" && o.agent.trim() ? o.agent.trim() : undefined;
+  return ocChat.send(
+    prompt,
+    { port: handshake.port, token: handshake.token, project: handshake.project },
+    loadAgentSettings(),
+    { model, agent },
+    (ev) => win?.webContents.send("datum:opencode:event", ev),
+  );
+});
+ipcMain.handle("datum:opencode:models", async (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  return await listOpencodeModels();
+});
+ipcMain.handle("datum:opencode:abort", (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.abort();
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:reset", (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.reset();
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:status", () => ({ busy: ocChat.busy, sessionID: ocChat.session }));
+ipcMain.handle("datum:opencode:session:set", (event, id: unknown) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.setSession(typeof id === "string" && id ? id : null);
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:history:get", (event) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  try {
+    const file = path.join(handshake.project, ".opencode", "datum-chat.json");
+    if (!fs.existsSync(file)) return { ok: true, history: { messages: [], sessionID: null } };
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { ok: true, history: { messages: Array.isArray(j?.messages) ? j.messages : [], sessionID: typeof j?.sessionID === "string" ? j.sessionID : null } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+ipcMain.handle("datum:opencode:history:set", (event, history: unknown) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  try {
+    const dir = path.join(handshake.project, ".opencode");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "datum-chat.json"), JSON.stringify(history ?? { messages: [] }, null, 2), "utf8");
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
 
 async function createWindow(): Promise<void> {
   // Окно открывается на ОСНОВНОМ экране и по его размеру. Без этого Electron
@@ -590,6 +650,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   quitting = true;
   agent.stop();
+  ocChat.dispose();
   backend.stop();
 });
 process.on("exit", () => {
