@@ -82,6 +82,7 @@ export class OpenCodeChat {
 
   get busy(): boolean { return this.proc !== null; }
   get session(): string | null { return this.sessionID; }
+  get configured(): boolean { return this.dir !== null; }
   setSession(id: string | null) { if (!this.proc) this.sessionID = id; }
 
   private prepare(endpoint: { port: number; token: string; project: string }) {

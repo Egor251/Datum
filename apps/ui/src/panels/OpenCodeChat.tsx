@@ -9,6 +9,12 @@ function uid() { return Math.random().toString(36).slice(2); }
 const MODEL_KEY = "datum.oc.model";
 const AGENT_KEY = "datum.oc.agent";
 
+const QUICK_PROMPTS = [
+  "?????? ??????????????? ????? 30 ??, ?????? ? ???????.",
+  "?????? ????????? ??????? ? ?????? ???????.",
+  "??????? ?????? (check_run) ? ?????? ????????.",
+];
+
 export function OpenCodeChatPanel({
   agent,
   visible,
@@ -25,6 +31,7 @@ export function OpenCodeChatPanel({
   const [model, setModel] = useState<string>(() => localStorage.getItem(MODEL_KEY) ?? "");
   const [agentMode, setAgentMode] = useState<string>(() => localStorage.getItem(AGENT_KEY) ?? "");
   const [queued, setQueued] = useState<string | null>(null);
+  const [configured, setConfigured] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const currentId = useRef<string | null>(null);
   const queuedRef = useRef<string | null>(null);
@@ -53,13 +60,14 @@ export function OpenCodeChatPanel({
     setError(null);
     setMessages((prev) => [...prev, { id: uid(), role: "user", text }]);
     setBusy(true);
-    setStatus("Запуск...");
+    setStatus("??????...");
     const res = await agent.ocSend(text, { model: modelRef.current || undefined, agent: agentModeRef.current || undefined });
+    void agent.ocStatus().then((s: any) => setConfigured(!!s.configured)).catch(() => undefined);
     if (!res.ok) {
       setBusy(false);
       setStatus(null);
       setError(res.error);
-      setMessages((prev) => [...prev, { id: uid(), role: "system", text: `Ошибка: ${res.error}` }]);
+      setMessages((prev) => [...prev, { id: uid(), role: "system", text: `??????: ${res.error}` }]);
     }
   };
 
@@ -81,8 +89,8 @@ export function OpenCodeChatPanel({
           return [...prev, { id: nid, role: "assistant", text: ev.text }];
         });
       } else if (ev.type === "tool") {
-        const label = `[инструмент: ${ev.name}${ev.status ? ` (${ev.status})` : ""}]`;
-        setStatus(`Инструмент: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
+        const label = `[??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}]`;
+        setStatus(`??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
         setMessages((prev) => {
           const id = currentId.current;
           if (id) {
@@ -102,7 +110,7 @@ export function OpenCodeChatPanel({
         const nid = uid();
         currentId.current = nid;
         setMessages((prev) => [...prev, { id: nid, role: "assistant", text: "" }]);
-        setStatus("Думаю...");
+        setStatus("?????...");
       } else if (ev.type === "step_finish") {
         setStatus(null);
         currentId.current = null;
@@ -136,7 +144,7 @@ export function OpenCodeChatPanel({
   }, [messages, status]);
 
   useEffect(() => {
-    void agent.ocStatus().then((s) => setBusy(s.busy)).catch(() => undefined);
+    void agent.ocStatus().then((s: any) => { setBusy(!!s.busy); setConfigured(!!s.configured); }).catch(() => undefined);
   }, [agent]);
 
   useEffect(() => {
@@ -166,7 +174,7 @@ export function OpenCodeChatPanel({
       setQueued(text);
       queuedRef.current = text;
       setDraft("");
-      setStatus("Сообщение в очереди (отправится после ответа).");
+      setStatus("????????? ?????????? ? ??????? (?????????? ????? ??????).");
       return;
     }
     setDraft("");
@@ -178,7 +186,7 @@ export function OpenCodeChatPanel({
     setQueued(null);
     await agent.ocAbort();
     setBusy(false);
-    setStatus("Остановлено.");
+    setStatus("???????????.");
   };
 
   const reset = async () => {
@@ -209,94 +217,95 @@ export function OpenCodeChatPanel({
           value={model}
           onChange={(e) => setModel(e.target.value)}
           style={{ background: "var(--panel-2, #141b24)", color: "var(--text, #d5dde8)", border: "1px solid var(--line, #223)", borderRadius: 6, padding: "4px 6px", fontSize: 12, maxWidth: 320 }}
-          title="Модель"
+          title="??????"
         >
           {model && !models.includes(model) && <option value={model}>{model}</option>}
-          {models.length === 0 && <option value="">Загрузка моделей...</option>}
+          {models.length === 0 && <option value="">???????? ???????...</option>}
           {models.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
         <input
           value={agentMode}
           onChange={(e) => setAgentMode(e.target.value)}
-          placeholder="agent (опц.)"
-          title="Агент/режим OpenCode (например build/plan), можно пустым"
+          placeholder="agent (optional)"
           style={{ width: 110, background: "var(--panel-2, #141b24)", color: "var(--text, #d5dde8)", border: "1px solid var(--line, #223)", borderRadius: 6, padding: "4px 6px", fontSize: 12 }}
+          title="?????/????? OpenCode (?????????????)"
         />
-        <span style={{ color: "var(--muted, #889)", flex: 1, minWidth: 80 }}>{status ?? (busy ? "Работает..." : "Готов")}</span>
-        <button className="ghost" onClick={() => void reset()} disabled={busy} title="Новый чат" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          <Trash2 size={13} /> Новый чат
+        <span style={{ opacity: 0.7, fontSize: 11 }}>Datum MCP: ????{configured ? " ? ???????? ???????????" : ""} (????? ??? ????? ?????????? ??????????)</span>
+        <div style={{ flex: 1 }} />
+        <button onClick={() => void reset()} title="????? ???" style={btnStyle}>
+          <Trash2 size={14} />
+        </button>
+        <button onClick={() => void abort()} title="??????????" style={btnStyle} disabled={!busy}>
+          <Square size={14} />
         </button>
       </div>
 
-      <div ref={listRef} style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-        {messages.length === 0 && (
-          <div style={{ color: "var(--muted, #889)", fontSize: 13, padding: 16, textAlign: "center", lineHeight: 1.5 }}>
-            <div style={{ marginBottom: 6 }}>Чат OpenCode внутри Datum.</div>
-            <div style={{ fontSize: 12 }}>MCP Datum подключён. Выберите модель/агента сверху и напишите задачу.</div>
+      <div style={{ display: "flex", gap: 6, padding: "6px 10px", borderBottom: "1px solid var(--line, #223)", flexWrap: "wrap" }}>
+        {QUICK_PROMPTS.map((p) => (
+          <button key={p} onClick={() => { setDraft(p); }} style={chipStyle} title="?????????? ??????">
+            {p}
+          </button>
+        ))}
+      </div>
+
+      <div ref={listRef} style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 10, fontSize: 13, lineHeight: 1.45 }}>
+        {messages.length === 0 && !busy && (
+          <div style={{ opacity: 0.65 }}>
+            <div>??? OpenCode ?????? Datum.</div>
+            <div style={{ marginTop: 6, fontSize: 12 }}>
+              ??? ????? ??????? ?????? ????? ???????????? ??????????? Datum MCP (`part_scaffold`, `param_set`, `part_build/build`, `check_run`, `part_view`).
+            </div>
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} style={{ alignSelf: m.role === "user" ? "flex-end" : "flex-start", maxWidth: "92%" }}>
-            <div style={{
-              padding: "8px 10px",
-              borderRadius: 8,
-              whiteSpace: "pre-wrap",
-              fontSize: 13,
-              lineHeight: 1.45,
-              background: m.role === "user" ? "var(--accent-bg, #1e3a5f)" : m.role === "system" ? "rgba(255,120,120,0.08)" : "var(--panel-2, #141b24)",
-              border: "1px solid var(--line, #223)",
-              color: m.role === "system" ? "#ff9a9a" : "var(--text, #d5dde8)",
-            }}>
-              {m.text}
+          <div key={m.id} style={{ marginBottom: 10, whiteSpace: "pre-wrap" }}>
+            <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 2 }}>
+              {m.role === "user" ? "??" : m.role === "assistant" ? "OpenCode" : "???????"}
             </div>
+            <div>{m.text}</div>
           </div>
         ))}
-        {busy && (
-          <div style={{ color: "var(--muted, #889)", fontSize: 12, padding: "0 4px" }}>{status ?? "..."}</div>
-        )}
-        {queued && (
-          <div style={{ color: "var(--muted, #889)", fontSize: 12, padding: "0 4px" }}>В очереди: {queued.slice(0, 120)}{queued.length > 120 ? "…" : ""}</div>
-        )}
+        {busy && status && <div style={{ opacity: 0.7, fontSize: 12 }}>{status}</div>}
+        {queued && <div style={{ opacity: 0.7, fontSize: 12, marginTop: 6 }}>? ???????: {queued}</div>}
       </div>
 
-      {error && <div style={{ color: "#ff9a9a", fontSize: 12, padding: "4px 10px", borderTop: "1px solid var(--line, #223)" }}>{error}</div>}
+      {error && <div style={{ padding: "6px 10px", color: "#ff8a8a", fontSize: 12, borderTop: "1px solid var(--line, #223)" }}>{error}</div>}
 
-      <div style={{ display: "flex", gap: 8, padding: 10, borderTop: "1px solid var(--line, #223)", alignItems: "flex-end" }}>
+      <div style={{ display: "flex", gap: 8, padding: 10, borderTop: "1px solid var(--line, #223)" }}>
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={busy ? "Напишите сообщение — оно уйдёт в очередь..." : "Сообщение OpenCode... (Enter — отправить, Shift+Enter — новая строка)"}
-          rows={2}
-          style={{
-            flex: 1,
-            resize: "vertical",
-            minHeight: 42,
-            maxHeight: 180,
-            background: "var(--panel-2, #141b24)",
-            color: "var(--text, #d5dde8)",
-            border: "1px solid var(--line, #223)",
-            borderRadius: 6,
-            padding: "8px 10px",
-            font: "inherit",
-            fontSize: 13,
-          }}
+          placeholder={busy ? "???????? ????????? ????????? (??????? ? ???????)..." : "???????? OpenCode... (Enter ? ?????????, Shift+Enter ? ????? ??????)"}
+          rows={3}
+          style={{ flex: 1, resize: "vertical", minHeight: 54, maxHeight: 180, background: "var(--panel-2, #141b24)", color: "var(--text, #d5dde8)", border: "1px solid var(--line, #223)", borderRadius: 8, padding: 8, fontSize: 13 }}
         />
-        {busy ? (
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="ghost" onClick={() => void send()} disabled={!draft.trim()} title="Поставить в очередь" style={{ padding: "8px 10px" }}>
-              <ListPlus size={14} />
-            </button>
-            <button className="ghost" onClick={() => void abort()} title="Остановить" style={{ padding: "8px 10px" }}>
-              <Square size={14} />
-            </button>
-          </div>
-        ) : (
-          <button className="primary" onClick={() => void send()} disabled={!draft.trim()} title="Отправить" style={{ padding: "8px 10px" }}>
-            <Send size={14} />
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <button onClick={() => void send()} title={busy ? "????????? ? ???????" : "?????????"} style={btnStyle}>
+            {busy ? <ListPlus size={16} /> : <Send size={16} />}
           </button>
-        )}
+        </div>
       </div>
     </div>
   );
 }
+
+const btnStyle: React.CSSProperties = {
+  background: "var(--panel-2, #141b24)",
+  color: "var(--text, #d5dde8)",
+  border: "1px solid var(--line, #223)",
+  borderRadius: 8,
+  padding: "8px 10px",
+  cursor: "pointer",
+};
+
+const chipStyle: React.CSSProperties = {
+  background: "transparent",
+  color: "var(--text, #d5dde8)",
+  border: "1px solid var(--line, #223)",
+  borderRadius: 999,
+  padding: "4px 8px",
+  fontSize: 11,
+  cursor: "pointer",
+  opacity: 0.9,
+};

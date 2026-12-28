@@ -430,7 +430,7 @@ ipcMain.handle("datum:opencode:reset", (event) => {
   ocChat.reset();
   return { ok: true };
 });
-ipcMain.handle("datum:opencode:status", () => ({ busy: ocChat.busy, sessionID: ocChat.session }));
+ipcMain.handle("datum:opencode:status", () => ({ busy: ocChat.busy, sessionID: ocChat.session, configured: ocChat.configured }));
 ipcMain.handle("datum:opencode:session:set", (event, id: unknown) => {
   if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
   ocChat.setSession(typeof id === "string" && id ? id : null);
