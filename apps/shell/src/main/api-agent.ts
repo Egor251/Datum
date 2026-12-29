@@ -391,34 +391,37 @@ export class ApiAgent {
             opName = String(parsed.name || "");
             opArgs = (parsed.args && typeof parsed.args === "object") ? parsed.args as Record<string, unknown> : {};
           }
-          this.pushMessage({ id: uid(), role: "tool", name: opName || fn || "datum_op", text: `→ ${opName || fn}` });
+          const argsPreview = (() => {
+            try { const s = JSON.stringify(opArgs); return s.length > 240 ? s.slice(0, 240) + "…" : s; } catch { return "{}"; }
+          })();
+          this.pushMessage({ id: uid(), role: "tool", name: opName || fn || "datum_op", text: `→ ${opName || fn} ${argsPreview}` });
           try {
             const result = await this.callDatumOp(opName, opArgs, signal);
             const content = JSON.stringify(result).slice(0, 20000);
             this.messages.push({ role: "tool", tool_call_id: call.id, content });
-            this.pushMessage({ id: uid(), role: "tool", name: opName, text: content.slice(0, 4000) });
+            this.pushMessage({ id: uid(), role: "tool", name: opName, text: `✓ ${content.slice(0, 4000)}` });
             if (mutatingOps.has(opName)) didMutate = true;
             if (validatingOps.has(opName)) didValidate = true;
           } catch (e) {
             const err = e instanceof Error ? e.message : String(e);
             this.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: err }) });
-            this.pushMessage({ id: uid(), role: "tool", name: opName, text: `Ошибка: ${err}` });
+            this.pushMessage({ id: uid(), role: "tool", name: opName, text: `✕ Ошибка: ${err}` });
             if (mutatingOps.has(opName)) didMutate = true;
           }
         }
 
         // Auto-validate after mutations when model didn't validate/build/check itself.
         if (didMutate && !didValidate && this.endpoint) {
-          this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: "→ project_validate (auto)" });
+          this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: "→ project_validate (auto) {}" });
           try {
             const result = await this.callDatumOp("project_validate", {}, signal);
             const content = JSON.stringify(result).slice(0, 20000);
             this.messages.push({ role: "user", content: `[auto-validation after edits]\n${content}\n\nIf there are errors, fix them before finishing.` });
-            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: content.slice(0, 4000) });
+            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: `✓ ${content.slice(0, 4000)}` });
           } catch (e) {
             const err = e instanceof Error ? e.message : String(e);
             this.messages.push({ role: "user", content: `[auto-validation after edits failed]\n${err}\n\nFix the project before finishing.` });
-            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: `Ошибка: ${err}` });
+            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: `✕ Ошибка: ${err}` });
           }
         }
       }
