@@ -230,9 +230,10 @@ async def window_show(
              "человеку позу ДО геометрии."))
 async def scene_view(
     project: Project,
-    bed: Annotated[bool, Arg(help="показать весь стол, а не только детали")] = False,
-    ghosts: Annotated[bool, Arg(help="рисовать образцы импорта")] = True,
-    arrows: Annotated[bool, Arg(help="стрелки вставки из assembly.yaml")] = True,
+    bed: Annotated[bool, Arg(help="?????????? ???? ?????, ?? ??????? ????? ??????")] = False,
+    ghosts: Annotated[bool, Arg(help="?????????? ??????? ???????")] = True,
+    arrows: Annotated[bool, Arg(help="??????? ??????? ?? assembly.yaml")] = True,
+    pose: Annotated[Literal["print", "assembly"], Arg(help="print ? ????????? ?? ????? (placement.yaml), assembly ? ?????????/????????? ??????????")] = "print",
 ) -> dict[str, Any]:
     import numpy as np
 
@@ -252,7 +253,7 @@ async def scene_view(
         hidden = set(seen["hidden"]) if seen else set()
         shown = [n for n in pr.parts if n not in hidden]
         # Пустой список у build — «все детали»: скрыто всё — собирать нечего.
-        results = pr.build(shown) if shown else {}
+        results = pr.build(shown, pose=pose) if shown else {}
         verts, faces, colors, creases, legend, lines, offset = [], [], [], [], [], [], 0
 
         def add(v, f, color: str, edges: bool = True):

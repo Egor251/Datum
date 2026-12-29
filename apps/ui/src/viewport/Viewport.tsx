@@ -119,14 +119,22 @@ export function ViewportPanel() {
   const plane = useUi((s) => s.plane);
   const at = useUi((s) => s.at);
   const spread = useUi((s) => s.spread);
+  const viewMode = useUi((s) => s.viewMode);
   const jointPoses = useUi((s) => s.joints);
+  const prevMode = useRef(viewMode);
+  useEffect(() => {
+    if (prevMode.current === viewMode) return;
+    prevMode.current = viewMode;
+    void useDoc.getState().rebuild();
+  }, [viewMode]);
+
   const checkRun = useDoc((s) => s.checks);
   const hidden = useUi((s) => s.hidden);
   const ghosts = useDoc((s) => s.ghosts);
   const ghostShown = useUi((s) => s.ghostShown);
   const grid = useUi((s) => s.grid);
   const focused = useUi((s) => !s.leftOpen && !s.rightOpen && !s.dockOpen);
-  const { setTool, setAt, setSpread, setJoint, toggleGrid, toggleFocus } = useUi.getState();
+  const { setTool, setAt, setSpread, setJoint, setViewMode, toggleGrid, toggleFocus } = useUi.getState();
 
   const [readout, setReadout] = useState<Readout | null>(null);
   /** Почему у среза нет крышек (сервер отказал, деталь не собралась). */
@@ -587,7 +595,27 @@ export function ViewportPanel() {
 
         <span className="vp-sep" />
 
-        <div className="deck-group" role="group" aria-label="Разнесение">
+        <div className="deck-group" role="group" aria-label="????? ????">
+          <span className="deck-label" title="??????: ????????? ?? ????? (placement.yaml). ??????: ?????????? ??????/?????? ??? placement.">
+            ?????
+          </span>
+          <button
+            className={`chip-button ${viewMode === "assembly" ? "live" : ""}`}
+            aria-pressed={viewMode === "assembly"}
+            onClick={() => setViewMode("assembly")}
+            title="??????/????????: ??? ? ?????? (??? placement ?? ?????)"
+          >??????</button>
+          <button
+            className={`chip-button ${viewMode === "print" ? "live" : ""}`}
+            aria-pressed={viewMode === "print"}
+            onClick={() => setViewMode("print")}
+            title="??????: ????????? ??????? ?? ????? (placement.yaml)"
+          >??????</button>
+        </div>
+
+        <span className="vp-sep" />
+
+        <div className="deck-group" role="group" aria-label="??????????">
           <span className="deck-label" title={orderHint}>
             <Boxes size={15} /> Разнести
           </span>

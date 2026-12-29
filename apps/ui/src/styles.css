@@ -280,6 +280,19 @@ button.primary:hover:not(:disabled) {
   border-color: var(--accent-line);
 }
 
+.chip-button[aria-pressed="true"], .chip-button.live {
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  box-shadow: var(--glow);
+}
+.chip-button[aria-pressed="false"] {
+  color: var(--dim);
+  background: transparent;
+  border-color: var(--line);
+  box-shadow: none;
+}
+
 .button-row { display: flex; gap: 8px; margin: 10px 0; }
 .button-row > button { flex: 1; min-width: 0; padding-inline: 8px; white-space: nowrap; }
 

@@ -958,6 +958,7 @@ export const useDoc = create<DocState>((set, get) => ({
         const { result } = await runOp<BuildResponse>("part_build", {
           project: get().project,
           draft: useUi.getState().draft,
+          pose: useUi.getState().viewMode,
         });
         const built = result.parts ?? {};
         // Деталь, которой больше нет в проекте, или та, что не собралась,

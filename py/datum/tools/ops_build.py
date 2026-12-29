@@ -22,11 +22,10 @@ from datum.tools.registry import Arg, op
     exit_code=lambda r: 1 if (r.get("error") or not r.get("ok", False)) else 0)
 async def part_build(
     project: Project,
-    parts: Annotated[list[str] | None, Arg(help="имена деталей; пусто — все",
-                                           metavar="ДЕТАЛЬ")] = None,
-    draft: Annotated[bool, Arg(help="черновик: скрипт видит draft() и сам огрубляет "
-                                    "(шаг поля); проверки и выгрузка черновика не "
-                                    "берут")] = False,
+    parts: Annotated[list[str] | None, Arg(help="????? ???????; ????? ? ???",
+                                           metavar="??????")] = None,
+    draft: Annotated[bool, Arg(help="????????: ???????? draft() ? ?????????? ??????? (???????); ???????? ? ???????? ????????? ?? ?????")] = False,
+    pose: Annotated[Literal["print", "assembly"], Arg(help="print ? ????????? ?? ????? (placement.yaml), assembly ? ?????????/????????? ?????????? ??? placement")] = "print",
 ) -> dict[str, Any]:
     def run():
         from datum.build.place import bed_warnings
@@ -54,7 +53,7 @@ async def part_build(
             emit({"t": "build.progress", "part": name, "done": done, "total": total,
                   "ok": bool(r.ok)})
 
-        results = pr.build(parts or None, draft=draft, on_built=shown)
+        results = pr.build(parts or None, draft=draft, pose=pose, on_built=shown)
         lines, out, events = [], {}, []
         for name, r in results.items():
             lines.append(r.line())
@@ -77,15 +76,18 @@ async def part_build(
         # (детали узла могут нарочно стоять в стороне от центра каждая).
         # Непечатаемые (покупное, показная сборка) на стол не ложатся — о краю
         # стола они не предупреждают и в «собраны все» не считаются.
-        printed = {n: r for n, r in results.items() if pr.parts[n].printed}
-        boxes = {n: bbox(r.solid) for n, r in printed.items() if r.ok and r.solid is not None}
-        place = bed_warnings(boxes, pr.bed, whole=not parts and len(boxes) == len(printed))
-        lines += [f"  ! {w}" for w in place]
+        place = []
+        if pose != "assembly":
+            printed = {n: r for n, r in results.items() if pr.parts[n].printed}
+            boxes = {n: bbox(r.solid) for n, r in printed.items() if r.ok and r.solid is not None}
+            place = bed_warnings(boxes, pr.bed, whole=not parts and len(boxes) == len(printed))
+            lines += [f"  ! {w}" for w in place]
         # Опыт печати: урок общей базы, признак которого (поза на столе)
         # выполняется на этой детали. Напоминание, а не проверка.
         reminded = _lesson_reminders(pr, printed)
         lines += [f"  ! {w}" for w in reminded]
         return {"ok": all(r.ok for r in results.values()),
+                "pose": pose,
                 "parts": out, "events": events, "bed_warnings": place,
                 "lessons": reminded, "report": "\n".join(lines)}
 

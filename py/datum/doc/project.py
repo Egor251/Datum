@@ -373,6 +373,7 @@ class Project:
     def build(self, names: list[str] | None = None,
               overrides: dict[str, float] | None = None, *,
               use_cache: bool | None = None, draft: bool = False,
+              pose: str = "print",
               on_built=None) -> dict[str, BuildResult]:
         """`on_built(имя, результат, готово, всего)` зовётся после КАЖДОЙ детали —
         так сборка показывает детали по мере готовности, не дожидаясь последней."""
@@ -389,9 +390,11 @@ class Project:
         enabled = cfg.get("enabled", True) if use_cache is None else use_cache
         if not enabled:
             with self._context(draft=draft):
+                apply_place = pose != "assembly"
                 return {n: self._drafted(self._placed(build_part(
                             self.parts[n], self.params, overrides=overrides,
-                            mode=self.guard_mode, frame=self._frame(n))), draft)
+                            mode=self.guard_mode, frame=self._frame(n) if apply_place else None),
+                            apply_placement=apply_place), draft)
                         for n in targets}
 
         from datum.build.imported import imported_stamp
@@ -438,14 +441,14 @@ class Project:
                 res, rejected = self._result_from_cache(n, hit, verify=verify,
                                                         overrides=overrides, draft=draft)
                 if res is not None:
-                    out[n] = self._drafted(self._placed(res), draft)
+                    out[n] = self._drafted(self._placed(res, apply_placement=(pose != "assembly")), draft)
                     if on_built is not None:
                         on_built(n, out[n], len(out), len(targets))
                     continue
             with self._context(draft=draft), \
                     stage(f"сборка детали {n}" + (" (черновик)" if draft else "")):
                 res = build_part(self.parts[n], self.params, overrides=overrides,
-                                 mode=self.guard_mode, frame=self._frame(n))
+                                 mode=self.guard_mode, frame=self._frame(n) if pose != "assembly" else None)
             # В кеш — деталь, какой её вернул скрипт; положение — поверх.
             if res.ok and src:
                 reads = {k: values[k] for k in res.depends_on if k in values}
@@ -463,7 +466,7 @@ class Project:
                     f"запись кеша была негодной: {rejected}" if rejected else "", kept) if x)
                 if note:
                     res = replace(res, note=note)
-            out[n] = self._drafted(self._placed(res), draft)
+            out[n] = self._drafted(self._placed(res, apply_placement=(pose != "assembly")), draft)
             if on_built is not None:
                 on_built(n, out[n], len(out), len(targets))
         # Кеш держит бюджет сам: прежде чистила его только операция `cache_gc`,
@@ -522,8 +525,8 @@ class Project:
             return None
         return lambda solid: _placement.apply(solid, where)
 
-    def _placed(self, res: BuildResult) -> BuildResult:
-        """Поставить собранную деталь по placement.yaml; запомнить ось поворота."""
+    def _placed(self, res: BuildResult, *, apply_placement: bool = True) -> BuildResult:
+        """????????? ????????? ?????? ?? placement.yaml; ????????? ??? ????????."""
         from dataclasses import replace
 
         from datum.doc import placement as _placement
@@ -532,7 +535,7 @@ class Project:
             return res
         self._centres[res.name] = _placement.centre_of(res.solid)
         where = self.placements.get(res.name)
-        if where is None or where.identity:
+        if (not apply_placement) or where is None or where.identity:
             return res
         return replace(res, solid=_placement.apply(res.solid, where))
 
