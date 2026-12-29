@@ -10,7 +10,7 @@ import type { AgentKind, AgentSettings, SaveAgentSettingsResult } from "../main/
 
 export type OCEvent =
   | { type: "text"; text: string; sessionID?: string }
-  | { type: "tool"; name: string; status: string; sessionID?: string }
+  | { type: "tool"; name: string; status: string; input?: string; sessionID?: string }
   | { type: "step_start"; sessionID?: string }
   | { type: "step_finish"; sessionID?: string }
   | { type: "error"; message: string }

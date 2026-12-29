@@ -81,8 +81,9 @@ export function OpenCodeChatPanel({
           return [...prev, { id: nid, role: "assistant", text: ev.text }];
         });
       } else if (ev.type === "tool") {
-        const label = `[инструмент: ${ev.name}${ev.status ? ` (${ev.status})` : ""}]`;
-        setStatus(`Инструмент: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
+        const detail = ev.input ? ` ${ev.input}` : "";
+        const label = `[??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}]${detail}`;
+        setStatus(`??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
         setMessages((prev) => {
           const id = currentId.current;
           if (id) {
@@ -90,7 +91,9 @@ export function OpenCodeChatPanel({
             if (idx >= 0) {
               const next = prev.slice();
               const cur = next[idx].text;
-              if (!cur.includes(label)) next[idx] = { ...next[idx], text: (cur ? cur + "\n" : "") + label + "\n" };
+              if (!cur.includes(`[??????????: ${ev.name}`) || ev.status === "completed" || ev.status === "error") {
+                next[idx] = { ...next[idx], text: (cur ? cur + "\n" : "") + label + "\n" };
+              }
               return next;
             }
           }

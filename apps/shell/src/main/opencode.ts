@@ -22,7 +22,7 @@ const MCP_ARGS = ["-m", "datum.cli", "mcp", "--stdio"];
 
 export type OCEvent =
   | { type: "text"; text: string; sessionID?: string }
-  | { type: "tool"; name: string; status: string; sessionID?: string }
+  | { type: "tool"; name: string; status: string; input?: string; sessionID?: string }
   | { type: "step_start"; sessionID?: string }
   | { type: "step_finish"; sessionID?: string }
   | { type: "error"; message: string }
@@ -206,7 +206,15 @@ export class OpenCodeChat {
         if (type === "tool_use" || type === "tool_call" || type === "tool" || (type === "part" && (part?.type === "tool" || part?.type === "tool-invocation" || part?.type === "tool-call"))) {
           const name = part?.tool ?? part?.name ?? obj.name ?? "tool";
           const st = part?.state?.status ?? obj.status ?? "";
-          onEvent({ type: "tool", name, status: typeof st === "string" ? st : "", sessionID: sid });
+          const rawInput = part?.state?.input ?? part?.input ?? obj.input ?? obj.args ?? obj.arguments;
+          let input = "";
+          if (rawInput !== undefined) {
+            try {
+              input = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput);
+              if (input.length > 300) input = input.slice(0, 300) + "…";
+            } catch { input = String(rawInput); }
+          }
+          onEvent({ type: "tool", name, status: typeof st === "string" ? st : "", input: input || undefined, sessionID: sid });
           return;
         }
 
