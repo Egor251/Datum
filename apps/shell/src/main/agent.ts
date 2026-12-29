@@ -35,30 +35,55 @@ function canExecute(file: string): boolean {
   }
 }
 
+function agentPaths(kind: AgentKind): string[] {
+  const home = os.homedir();
+  const names = process.platform === "win32" ? [kind, `${kind}.cmd`, `${kind}.exe`] : [kind];
+  const dirs = [
+    path.join(home, ".local", "bin"),
+    path.join(home, ".opencode", "bin"),
+    path.join(home, ".bun", "bin"),
+    ...(process.env.PATH ?? "").split(path.delimiter).filter((dir) => dir.length > 0),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+  ];
+  const out: string[] = [];
+  for (const dir of dirs) {
+    for (const name of names) out.push(path.join(dir, name));
+  }
+  // Common app-bundled locations.
+  if (kind === "opencode") {
+    if (process.platform === "win32") {
+      const local = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+      out.push(path.join(local, "Programs", "ai.opencode.desktop", "opencode-cli.exe"));
+      out.push(path.join(local, "opencode", "opencode.exe"));
+    } else if (process.platform === "darwin") {
+      out.push("/Applications/OpenCode.app/Contents/MacOS/opencode-cli");
+      out.push(path.join(home, "Applications", "OpenCode.app", "Contents", "MacOS", "opencode-cli"));
+    } else {
+      out.push(path.join(home, ".local", "share", "opencode", "opencode"));
+    }
+  }
+  return out;
+}
+
 function findAgent(kind: AgentKind, variable: string): string | undefined {
   const explicit = process.env[variable];
   if (explicit) {
     const file = path.resolve(explicit);
     return canExecute(file) ? file : undefined;
   }
-  const candidates = [
-    path.join(os.homedir(), ".local", "bin", kind),
-    ...(process.env.PATH ?? "").split(path.delimiter)
-      .filter((dir) => path.isAbsolute(dir)).map((dir) => path.join(dir, kind)),
-    `/usr/local/bin/${kind}`,
-    `/usr/bin/${kind}`,
-  ];
-  return candidates.find(canExecute);
+  return agentPaths(kind).find(canExecute);
 }
 
-export type StartResult = { ok: true; kind: AgentKind; backlog?: string } | { ok: false; error: string };
+export type StartResult = { ok: true; kind: AgentKind; backlog?: string; chat?: boolean } | { ok: false; error: string };
 
 export class Agent {
   private pty: IPty | null = null;
   private dir: string | null = null;
   private provider: AgentKind | null = null;
   private readonly backlog = new Backlog();
-  /** Когда запущен нынешний `claude`, мс; 0 — не запущен. */
+  /** ????? ?????? ?????? `claude`, ??; 0 ? ?? ???????. */
   private started = 0;
 
   get running(): boolean {
@@ -69,16 +94,20 @@ export class Agent {
     return this.provider;
   }
 
-  /** Время запуска идущего `claude` — чтобы не принять прошлую сессию за эту. */
+  /** ????? ??????? ???????? `claude` ? ????? ?? ??????? ??????? ?? ??????. */
   get startedAt(): number {
     return this.pty ? this.started : 0;
   }
 
   /**
-   * Рукопожатие с токеном лежит в файле 0600 внутри случайного каталога 0700.
-   * MCP-клиенту передаётся путь. Codex получает конфиг только на этот запуск.
+   * ??????????? ? ??????? ????? ? ????? 0600 ?????? ?????????? ???????? 0700.
+   * MCP-??????? ?????????? ????. Codex ???????? ?????? ?????? ?? ???? ??????.
    */
-  private prepare(endpoint: AgentEndpoint, kind: AgentKind, command: string): ReturnType<typeof agentArgs> {
+  private prepare(
+    endpoint: AgentEndpoint,
+    kind: AgentKind,
+    command: string,
+  ): { ok: true; args: string[]; env?: Record<string, string> } | { ok: false; error: string } {
     const base = process.env.XDG_RUNTIME_DIR || os.tmpdir();
     this.dir = fs.mkdtempSync(path.join(base, "datum-agent-"));
     const handshake = path.join(this.dir, "handshake.json");
@@ -89,8 +118,41 @@ export class Agent {
       { mode: 0o600, flag: "wx" },
     );
     if (kind === "codex") {
-      // В каталоге проекта может лежать свой модуль datum. Берём пакет из .venv.
+      // ? ???????? ??????? ????? ?????? ???? ?????? datum. ????? ????? ?? .venv.
       return { ok: true, args: ["-I", "-m", "datum.tools.codex_adapter", "launch", command, handshake, pluginDir] };
+    }
+    if (kind === "opencode") {
+      // OpenCode: ???????? MCP-?????? Datum ????? ????????? ??????-????.
+      // ????????? ? OPENCODE_CONFIG, ? OPENCODE_CONFIG_CONTENT ??? ?????????????
+      // ? ??????? ???????? CLI.
+      const configPath = path.join(this.dir, "opencode.json");
+      const instructions: string[] = [];
+      const skill = path.join(pluginDir, "skills", "datum", "SKILL.md");
+      if (fs.existsSync(skill)) instructions.push(skill);
+      const config: Record<string, unknown> = {
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          servers: {
+            datum: {
+              type: "local",
+              command: [pythonExe, ...MCP_ARGS],
+              environment: { DATUM_HANDSHAKE: handshake },
+            },
+          },
+        },
+      };
+      if (instructions.length > 0) config.instructions = instructions;
+      const text = JSON.stringify(config, null, 2);
+      fs.writeFileSync(configPath, text, { mode: 0o600, flag: "wx" });
+      return {
+        ok: true,
+        args: [],
+        env: {
+          OPENCODE_CONFIG: configPath,
+          OPENCODE_CONFIG_CONTENT: text,
+          DATUM_HANDSHAKE: handshake,
+        },
+      };
     }
     const config = path.join(this.dir, "mcp.json");
     fs.writeFileSync(
@@ -121,69 +183,55 @@ export class Agent {
     { kind, proxy }: AgentSettings,
     attachOnly = false,
   ): StartResult {
-    // Уже работает — окно перезагрузилось (упал процесс отрисовки): отдаём
-    // хвост вывода, и страница показывает экран как был. Данные дальше идут
-    // тем же каналом ПОСЛЕ этого ответа, так что хвост и поток не расходятся.
     if (kind === "opencode") {
-      return { ok: false, error: "OpenCode-????? ???????? ? ?????????????? ?????/?????? OpenCode. ? ???? ?????? ??????????? Claude/Codex ??? API-?????." };
+      return { ok: false, error: "OpenCode ?????????? ?????????? ??? (?? PTY-????????). ?????? ?????? OpenCode." };
     }
     if (kind === "api") {
-      return { ok: false, error: "API-????? (OpenAI-compatible) ???????? ? ??????????, ?? agent loop ??? ?? ????????? ? ???? ??????. ???? ??????????? Claude/Codex ??? OpenCode-??????????." };
+      return { ok: false, error: "API-????? ?????????? ??????? API ??? (?? PTY-????????)." };
     }
-
     if (this.pty && this.provider) {
       this.resize(size.cols, size.rows);
       return { ok: true, kind: this.provider, backlog: this.backlog.text() };
     }
-    if (attachOnly) return { ok: false, error: "Сеанс агента завершился." };
-    const variable = kind === "claude" ? "DATUM_CLAUDE" : "DATUM_CODEX";
+    if (attachOnly) return { ok: false, error: "????? ?????? ??????????." };
+    const variable = kind === "claude" ? "DATUM_CLAUDE" : kind === "codex" ? "DATUM_CODEX" : "DATUM_OPENCODE";
     const command = findAgent(kind, variable);
     if (!command) {
       return {
         ok: false,
-        error: `${AGENT_LABELS[kind]} не найден. Установите CLI или укажите путь через ${variable}.`,
+        error: `${AGENT_LABELS[kind]} ?? ??????. ?????????? CLI ??? ??????? ???? ????? ${variable}.`,
       };
     }
     const env = proxyEnvironment(proxy, process.env);
     env.TERM = "xterm-256color";
     delete env.DATUM_HANDSHAKE;
-    delete env.DATUM_DESKTOP_LAUNCH;   // режим окна не должен переходить к дочерним командам
+    delete env.DATUM_DESKTOP_LAUNCH;   // ???? ? ???, ??? ?????? ??? ?? GUI
     delete env.DATUM_SCENARIO;
     delete env.CODEX_THREAD_ID;
-
-    // Метки сессии, ЗАПУСТИВШЕЙ Datum. Если Datum открыт из другого Claude
-    // Code, встроенный агент унаследовал бы их и счёл себя потомком чужой
-    // сессии: делил бы сокет обмена сообщениями и токен, а запись истории
-    // отключалась бы с предупреждением про CLAUDE_CODE_CHILD_SESSION.
-    //
-    // Это именно дескрипторы сеанса, а не настройка: настройки Claude Code
-    // живут в ~/.claude/settings.json, и их это не касается. Пользовательские
-    // ANTHROPIC_* под правило не попадают и наследуются как прежде.
-    for (const name of Object.keys(env)) {
-      if (name.startsWith("CLAUDE_CODE_") ||
-          name === "CLAUDECODE" ||
-          name === "CLAUDE_PID" ||
-          name === "CLAUDE_EFFORT" ||
-          name === "CLAUDE_BRIDGE_SESSION") {
-        delete env[name];
-      }
-    }
 
     let pty: IPty;
     try {
       const launch = this.prepare(endpoint, kind, command);
       if (!launch.ok) {
         this.cleanup();
-        return launch;
+        return { ok: false, error: launch.error };
       }
-      pty = ptySpawn(kind === "codex" ? pythonExe : command, launch.args, {
+
+      if (kind === "opencode") {
+        // OpenCode uses native chat UI (not PTY). Backend runs via opencode:send IPC.
+        this.cleanup();
+        this.provider = kind;
+        this.started = Date.now();
+        return { ok: true, kind, chat: true };
+      }
+      pty = ptySpawn(kind === "codex" ? pythonExe : command, launch.args ?? [], {
         name: "xterm-256color",
         cols: Math.max(20, size.cols),
         rows: Math.max(5, size.rows),
-        // cwd — каталог проекта, поэтому Read/Edit/Grep у агента естественно
-        // попадают в parts/, params/ и NOTES.md.
+        // cwd ? ??????? ???????, ??????? Read/Edit/Grep ? ?????? ???????????
+        // ???????? ? parts/, params/ ? NOTES.md.
         cwd: endpoint.project,
-        env,
+        env: { ...env, ...(launch.env ?? {}) },
       });
     } catch (e) {
       this.cleanup();

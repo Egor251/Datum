@@ -62,7 +62,7 @@ function checkedSettings(data: unknown): AgentSettings {
     if (address === "") {
       normalizedProxy = "";
     } else {
-      const match = /^https?:\/\/(?:\[[0-9a-f:.]+\]|[\w.-]+):(\d{1,5})\/?$/i.exec(address);
+      const match = /^https?:\/\/(?:\[[0-9a-f:.]+]|[\w.-]+):(\d{1,5})\/?$/i.exec(address);
       if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535 || !URL.canParse(address)) {
         throw new Error("Задайте HTTP(S)-прокси с портом, например http://127.0.0.1:10808.");
       }
