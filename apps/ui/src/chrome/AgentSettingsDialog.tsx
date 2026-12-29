@@ -106,6 +106,12 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
 
         {kind === "api" && (
           <>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button type="button" className="chip-button" disabled={saving} onClick={() => setApi({ baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini", apiKeyEnv: "OPENAI_API_KEY" })}>OpenAI</button>
+              <button type="button" className="chip-button" disabled={saving} onClick={() => setApi({ baseUrl: "https://openrouter.ai/api/v1", model: "qwen/qwen-2.5-coder-32b-instruct", apiKeyEnv: "OPENROUTER_API_KEY" })}>OpenRouter/Qwen</button>
+              <button type="button" className="chip-button" disabled={saving} onClick={() => setApi({ baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k2", apiKeyEnv: "MOONSHOT_API_KEY" })}>Kimi</button>
+              <button type="button" className="chip-button" disabled={saving} onClick={() => setApi({ baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder", apiKeyEnv: "OLLAMA_API_KEY" })}>Local/Ollama</button>
+            </div>
             <label>
               Base URL (OpenAI-compatible)
               <input

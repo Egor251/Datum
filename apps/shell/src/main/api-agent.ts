@@ -1,3 +1,7 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
 import type { AgentEndpoint } from "./agent";
 import type { AgentSettings } from "./agent-settings";
 
@@ -130,6 +134,7 @@ export class ApiAgent {
   private endpoint: AgentEndpoint | null = null;
   private settings: AgentSettings | null = null;
   private onEvent: ((event: ApiAgentEvent) => void) | null = null;
+  private loadedForProject: string | null = null;
 
   setEndpoint(endpoint: AgentEndpoint | null) { this.endpoint = endpoint; }
 
@@ -137,13 +142,14 @@ export class ApiAgent {
 
   listen(onEvent: (event: ApiAgentEvent) => void) { this.onEvent = onEvent; }
 
-  getHistory(): ApiChatMessage[] { return [...this.history]; }
+  getHistory(): ApiChatMessage[] { this.loadHistory(); return [...this.history]; }
 
   isRunning(): boolean { return this.running; }
 
   reset() {
     this.messages = [];
     this.history = [];
+    this.saveHistory();
   }
 
   stop() {
@@ -152,9 +158,47 @@ export class ApiAgent {
 
   private emit(event: ApiAgentEvent) { this.onEvent?.(event); }
 
+  private historyFile(): string | null {
+    const project = this.endpoint?.project;
+    if (!project) return null;
+    const base = process.env.APPDATA || process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+    const dir = path.join(base, "Datum", "api-chat");
+    fs.mkdirSync(dir, { recursive: true });
+    const key = createHash("sha1").update(project).digest("hex").slice(0, 16);
+    return path.join(dir, `${key}.json`);
+  }
+
+  private loadHistory() {
+    const project = this.endpoint?.project || null;
+    if (!project || this.loadedForProject === project) return;
+    this.loadedForProject = project;
+    this.messages = [];
+    this.history = [];
+    const file = this.historyFile();
+    if (!file || !fs.existsSync(file)) return;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (Array.isArray(data?.history)) this.history = data.history.filter((m: any) => m && typeof m.id === "string");
+      if (Array.isArray(data?.messages)) this.messages = data.messages.filter((m: any) => m && typeof m.role === "string");
+    } catch {
+      // ignore broken history
+    }
+  }
+
+  private saveHistory() {
+    const file = this.historyFile();
+    if (!file) return;
+    try {
+      fs.writeFileSync(file, JSON.stringify({ history: this.history.slice(-200), messages: this.messages.slice(-60) }, null, 2), "utf8");
+    } catch {
+      // ignore
+    }
+  }
+
   private pushMessage(message: ApiChatMessage) {
     this.history.push(message);
     this.emit({ type: "message", message });
+    this.saveHistory();
   }
 
   private async datumOps(signal: AbortSignal): Promise<any[]> {
@@ -199,6 +243,7 @@ export class ApiAgent {
       return;
     }
 
+    this.loadHistory();
     this.running = true;
     this.abort = new AbortController();
     const signal = this.abort.signal;
@@ -352,6 +397,7 @@ export class ApiAgent {
         }
       }
       this.emit({ type: "status", status: "idle" });
+      this.saveHistory();
     } catch (e) {
       if (signal.aborted) {
         this.emit({ type: "status", status: "idle" });
@@ -363,6 +409,7 @@ export class ApiAgent {
     } finally {
       this.running = false;
       if (this.abort?.signal === signal) this.abort = null;
+      this.saveHistory();
     }
   }
 }

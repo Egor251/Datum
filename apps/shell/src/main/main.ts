@@ -409,7 +409,10 @@ ipcMain.on("datum:agent:stop", () => agent.stop());
   apiAgent.listen((event) => {
     if (win && !win.isDestroyed()) win.webContents.send("datum:api:event", event);
   });
-  ipcMain.handle("datum:api:history", () => ({ messages: apiAgent.getHistory(), running: apiAgent.isRunning() }));
+  ipcMain.handle("datum:api:history", () => {
+    if (handshake) apiAgent.setEndpoint({ port: handshake.port, token: handshake.token, project: handshake.project });
+    return { messages: apiAgent.getHistory(), running: apiAgent.isRunning() };
+  });
   ipcMain.handle("datum:api:send", async (_event, text: unknown) => {
     if (!handshake) return { ok: false, error: "Datum backend ?? ?????." };
     const settings = loadAgentSettings();
