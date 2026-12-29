@@ -217,16 +217,17 @@ class _ProjectLibFinder:
 
 
 def forget_project_lib() -> None:
-    """Забыть загруженные помощники прежнего проекта.
+    """Забыть загруженные модули lib/ предыдущего проекта.
 
-    `sys.modules` кеширует модуль по имени, и без этого второй проект в том же
-    процессе получил бы `lib` первого.
+    `sys.modules` кэширует модули по имени; без очистки после смены проекта
+    можно получить старый `lib` из другого проекта.
     """
     import sys
 
-    for name in [n for n in sys.modules
-                 if n == PROJECT_LIB or n.startswith(PROJECT_LIB + ".")]:
-        del sys.modules[name]
+    names = [name for name in list(sys.modules)
+             if name == PROJECT_LIB or name.startswith(PROJECT_LIB + ".")]
+    for name in names:
+        sys.modules.pop(name, None)
 
 
 def _install_finder() -> None:
