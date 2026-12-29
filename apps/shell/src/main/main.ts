@@ -431,6 +431,30 @@ ipcMain.handle("datum:opencode:reset", (event) => {
   return { ok: true };
 });
 ipcMain.handle("datum:opencode:status", () => ({ busy: ocChat.busy, sessionID: ocChat.session, configured: ocChat.configured }));
+
+  ipcMain.handle("datum:project:validate", async () => {
+    const root = activeProject;
+    if (!root) return { ok: false, error: "?????? ?? ??????." };
+    try {
+      const { spawnSync } = await import("node:child_process");
+      const code = [
+        "from datum.doc.project import Project",
+        "import json,sys",
+        "p=sys.argv[1]",
+        "try:",
+        "  pr=Project.open(p)",
+        "  print(json.dumps({'ok':True,'name':getattr(pr,'name',p),'parts':len(getattr(pr,'parts',{}))}, ensure_ascii=False))",
+        "except Exception as e:",
+        "  print(json.dumps({'ok':False,'error':str(e)}, ensure_ascii=False))",
+      ].join("\n");
+      const r = spawnSync(pythonExe, ["-c", code, root], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+      const out = (r.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
+      if (out) return JSON.parse(out);
+      return { ok: false, error: (r.stderr || r.error?.message || "Validation failed").trim() };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
 ipcMain.handle("datum:opencode:session:set", (event, id: unknown) => {
   if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
   ocChat.setSession(typeof id === "string" && id ? id : null);

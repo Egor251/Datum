@@ -38,6 +38,7 @@ export function OpenCodeChatPanel({
   const modelRef = useRef(model);
   const agentModeRef = useRef(agentMode);
   const sessionRef = useRef<string | null>(null);
+  const autoFixesRef = useRef(0);
 
   useEffect(() => { modelRef.current = model; localStorage.setItem(MODEL_KEY, model); }, [model]);
   useEffect(() => { agentModeRef.current = agentMode; localStorage.setItem(AGENT_KEY, agentMode); }, [agentMode]);
@@ -56,7 +57,8 @@ export function OpenCodeChatPanel({
     }).catch(() => undefined);
   }, [agent]);
 
-  const sendPrompt = async (text: string) => {
+  const sendPrompt = async (text: string, opts?: { auto?: boolean }) => {
+    if (!opts?.auto) autoFixesRef.current = 0;
     setError(null);
     setMessages((prev) => [...prev, { id: uid(), role: "user", text }]);
     setBusy(true);
@@ -131,8 +133,24 @@ export function OpenCodeChatPanel({
         if (q) {
           queuedRef.current = null;
           setQueued(null);
-          void sendPrompt(q);
+          void sendPrompt(q, { auto: false });
+          return;
         }
+        void (async () => {
+          if ((ev as any).code !== 0) return;
+          if (autoFixesRef.current >= 2) return;
+          try {
+            const v = await (agent as any).projectValidate();
+            if (v && v.ok === false && v.error) {
+              autoFixesRef.current += 1;
+              const msg = `?????? ?? ???????? ????? ?????????. ??????? ?????? ?? ?????????? ? ????? ????? ??????? ??????.\n\n??????:\n${v.error}`;
+              setMessages((prev) => [...prev, { id: uid(), role: "system", text: "???????????? Datum: ?????? ??????, ????????? ?????? ?? ???????????." }]);
+              await sendPrompt(msg, { auto: true });
+            } else {
+              autoFixesRef.current = 0;
+            }
+          } catch {}
+        })();
       }
     });
     return off;
@@ -199,6 +217,7 @@ export function OpenCodeChatPanel({
     setBusy(false);
     currentId.current = null;
     sessionRef.current = null;
+    autoFixesRef.current = 0;
     void (agent as any).ocHistorySet({ messages: [], sessionID: null }).catch(() => undefined);
   };
 

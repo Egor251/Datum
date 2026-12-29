@@ -44,6 +44,7 @@ const agent = {
   ocAbort: () => ipcRenderer.invoke("datum:opencode:abort") as Promise<{ ok: boolean; error?: string }>,
   ocReset: () => ipcRenderer.invoke("datum:opencode:reset") as Promise<{ ok: boolean; error?: string }>,
   ocStatus: () => ipcRenderer.invoke("datum:opencode:status") as Promise<{ busy: boolean; sessionID: string | null; configured?: boolean }>,
+  projectValidate: () => ipcRenderer.invoke("datum:project:validate") as Promise<{ ok: boolean; error?: string; name?: string; parts?: number }>,
   ocModels: () => ipcRenderer.invoke("datum:opencode:models") as Promise<{ ok: true; models: string[] } | { ok: false; error: string }>,
   ocHistoryGet: () => ipcRenderer.invoke("datum:opencode:history:get") as Promise<{ ok: true; history: { messages: any[]; sessionID: string | null } } | { ok: false; error: string }>,
   ocHistorySet: (history: unknown) => ipcRenderer.invoke("datum:opencode:history:set", history) as Promise<{ ok: boolean; error?: string }>,
