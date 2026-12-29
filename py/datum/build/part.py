@@ -228,6 +228,8 @@ def part(name: str, *, color: str = "#9aa4b2", print_up: str = "",
     def wrap(fn: Callable[..., Solid]) -> Callable[..., Solid]:
         # Две детали с одним именем: раньше молча побеждала последняя
         # загруженная, и первую было не найти ни в одном списке.
+                # ??? ????? ? ????? ??????: ???????? ???????? ? ??????.
+        # ???? ??? ??? ?? ????/???????????? ??????, ?????? ???????? ???????????.
         if name in PARTS and PARTS[name].fn is not fn:
             import inspect
 
@@ -237,8 +239,17 @@ def part(name: str, *, color: str = "#9aa4b2", print_up: str = "",
                 except TypeError:                # pragma: no cover
                     return "?"
 
-            raise ValueError(f"деталь {name!r} объявлена дважды: в "
-                             f"{where(PARTS[name].fn)} и в {where(fn)}")
+            def src(f) -> str:
+                try:
+                    return str(Path(inspect.getsourcefile(f) or "").resolve())
+                except Exception:
+                    return ""
+
+            old_src, new_src = src(PARTS[name].fn), src(fn)
+            same_origin = bool(old_src and old_src == new_src) or where(PARTS[name].fn) == where(fn)
+            if not same_origin:
+                raise ValueError(
+                    f"?????? {name!r} ????????? ??????: ? {where(PARTS[name].fn)} ? ? {where(fn)}")
         PARTS[name] = PartDef(name=name, fn=fn, color=color, print_up=print_up,
                               expect=expect or Expect(), doc=(fn.__doc__ or "").strip(),
                               zones=zones, printed=printed,
