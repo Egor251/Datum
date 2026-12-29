@@ -5,6 +5,58 @@
  * проекта, и чем меньше ему доступно, тем меньше цена ошибки в нём.
  */
 import { contextBridge, ipcRenderer } from "electron";
+import type { StartResult } from "../main/agent";
+import type { AgentKind, AgentSettings, SaveAgentSettingsResult } from "../main/agent-settings";
+
+export type OCEvent =
+  | { type: "text"; text: string; sessionID?: string }
+  | { type: "tool"; name: string; status: string; sessionID?: string }
+  | { type: "step_start"; sessionID?: string }
+  | { type: "step_finish"; sessionID?: string }
+  | { type: "error"; message: string }
+  | { type: "done"; code: number; sessionID?: string };
+
+const agent = {
+  settings: () => ipcRenderer.invoke("datum:agent:settings") as Promise<AgentSettings>,
+  saveSettings: (settings: AgentSettings) =>
+    ipcRenderer.invoke("datum:agent:save-settings", settings) as Promise<SaveAgentSettingsResult>,
+  start: (cols: number, rows: number, attachOnly = false) =>
+    ipcRenderer.invoke("datum:agent:start", { cols, rows, attachOnly }) as Promise<StartResult>,
+  status: () =>
+    ipcRenderer.invoke("datum:agent:status") as Promise<{ running: boolean; kind: AgentKind | null }>,
+  context: () =>
+    ipcRenderer.invoke("datum:agent:context") as Promise<{ tokens: number; at: number } | null>,
+  write: (data: string) => ipcRenderer.send("datum:agent:write", data),
+  resize: (cols: number, rows: number) => ipcRenderer.send("datum:agent:resize", cols, rows),
+  stop: () => ipcRenderer.send("datum:agent:stop"),
+  onData: (callback: (chunk: string) => void) => {
+    const listener = (_event: unknown, chunk: string) => callback(chunk);
+    ipcRenderer.on("datum:agent:data", listener);
+    return () => ipcRenderer.removeListener("datum:agent:data", listener);
+  },
+  onExit: (callback: (code: number) => void) => {
+    const listener = (_event: unknown, code: number) => callback(code);
+    ipcRenderer.on("datum:agent:exit", listener);
+    return () => ipcRenderer.removeListener("datum:agent:exit", listener);
+  },
+  // OpenCode native chat (no xterm)
+  ocSend: (prompt: string, opts?: { model?: string; agent?: string }) => ipcRenderer.invoke("datum:opencode:send", prompt, opts) as Promise<{ ok: true } | { ok: false; error: string }>,
+  ocAbort: () => ipcRenderer.invoke("datum:opencode:abort") as Promise<{ ok: boolean; error?: string }>,
+  ocReset: () => ipcRenderer.invoke("datum:opencode:reset") as Promise<{ ok: boolean; error?: string }>,
+  ocStatus: () => ipcRenderer.invoke("datum:opencode:status") as Promise<{ busy: boolean; sessionID: string | null; configured?: boolean }>,
+  projectValidate: () => ipcRenderer.invoke("datum:project:validate") as Promise<{ ok: boolean; error?: string; name?: string; parts?: number }>,
+  ocModels: () => ipcRenderer.invoke("datum:opencode:models") as Promise<{ ok: true; models: string[] } | { ok: false; error: string }>,
+  ocHistoryGet: () => ipcRenderer.invoke("datum:opencode:history:get") as Promise<{ ok: true; history: { messages: any[]; sessionID: string | null } } | { ok: false; error: string }>,
+  ocHistorySet: (history: unknown) => ipcRenderer.invoke("datum:opencode:history:set", history) as Promise<{ ok: boolean; error?: string }>,
+  ocSessionSet: (id: string | null) => ipcRenderer.invoke("datum:opencode:session:set", id) as Promise<{ ok: boolean; error?: string }>,
+  onOcEvent: (callback: (ev: OCEvent) => void) => {
+    const listener = (_event: unknown, ev: OCEvent) => callback(ev);
+    ipcRenderer.on("datum:opencode:event", listener);
+    return () => ipcRenderer.removeListener("datum:opencode:event", listener);
+  },
+};
+
+export type AgentBridge = typeof agent;
 
 /**
  * Вызов открытия проекта с вестью «открываю <имя>»: проект открывается в том
@@ -69,34 +121,5 @@ contextBridge.exposeInMainWorld("datum", {
       ipcRenderer.send("datum:layout:save", data),
   },
 
-  /**
-   * Терминал с системным `claude`. Своего агента Datum не пишет: здесь только
-   * труба до процесса, который живёт в главном процессе оболочки.
-   */
-  agent: {
-    /** backlog — хвост вывода, если claude уже работал (окно перезагрузилось). */
-    start: (cols: number, rows: number) =>
-      ipcRenderer.invoke("datum:agent:start", { cols, rows }) as Promise<
-        { ok: true; backlog?: string } | { ok: false; error: string }
-      >,
-    /** Работает ли claude — чтобы перезагруженное окно подключилось к нему. */
-    status: () => ipcRenderer.invoke("datum:agent:status") as Promise<{ running: boolean }>,
-    /** Размер контекста идущего claude (токенов на последнем ходе) или null. */
-    context: () =>
-      ipcRenderer.invoke("datum:agent:context") as Promise<{ tokens: number; at: number } | null>,
-    write: (data: string) => ipcRenderer.send("datum:agent:write", data),
-    resize: (cols: number, rows: number) =>
-      ipcRenderer.send("datum:agent:resize", cols, rows),
-    stop: () => ipcRenderer.send("datum:agent:stop"),
-    onData: (callback: (chunk: string) => void) => {
-      const listener = (_event: unknown, chunk: string) => callback(chunk);
-      ipcRenderer.on("datum:agent:data", listener);
-      return () => ipcRenderer.removeListener("datum:agent:data", listener);
-    },
-    onExit: (callback: (code: number) => void) => {
-      const listener = (_event: unknown, code: number) => callback(code);
-      ipcRenderer.on("datum:agent:exit", listener);
-      return () => ipcRenderer.removeListener("datum:agent:exit", listener);
-    },
-  },
+  agent,
 });

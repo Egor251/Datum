@@ -1,21 +1,17 @@
 /**
- * Терминал со встроенным системным Claude Code.
- *
- * Datum не пишет своего агента, своего чата, своих диалогов разрешений и своего
- * управления сессиями. Здесь — ваш системный `claude` как есть, со всеми его
- * настройками, навыками и механизмом разрешений. Окно только показывает его
- * вывод и передаёт нажатия.
+ * Терминал системного Claude Code или Codex. Окно показывает вывод CLI и
+ * передаёт нажатия.
  *
  * Панель не размонтируется при закрытии: разговор с агентом обязан пережить
  * случайное нажатие на «скрыть». Скрывается она стилем, а процесс живёт до
  * закрытия приложения.
  *
  * ЗАПУСК — ПО ПРОСЬБЕ. Нижняя панель открыта с первого кадра, и поднимать
- * агента от одного её вида значило бы запускать `claude` каждому, кто просто
+ * агента от одного её вида значило бы запускать его каждому, кто просто
  * открыл окно. Поэтому до первой просьбы — карточка с кнопкой; просьба — это
  * кнопка, пункт меню или «Агент» в строке состояния.
  *
- * ПОСЛЕ ПАДЕНИЯ ОКНА claude продолжает работать в оболочке. Перезагруженная
+ * ПОСЛЕ ПАДЕНИЯ ОКНА CLI продолжает работать в оболочке. Перезагруженная
  * страница спрашивает, жив ли он, и подключается сама: оболочка отдаёт хвост
  * вывода, и экран терминала — как был, разговор — тот же.
  */
@@ -26,20 +22,11 @@ import { useEffect, useRef, useState } from "react";
 
 import "@xterm/xterm/css/xterm.css";
 
+import type { AgentKind } from "../../../shell/src/main/agent-settings";
 import { useDoc } from "../store/doc";
 import { useUi } from "../store/ui";
-
-interface AgentBridge {
-  start: (cols: number, rows: number) => Promise<{ ok: true; backlog?: string } | { ok: false; error: string }>;
-  status?: () => Promise<{ running: boolean }>;
-  write: (data: string) => void;
-  resize: (cols: number, rows: number) => void;
-  onData: (callback: (chunk: string) => void) => () => void;
-  onExit: (callback: (code: number) => void) => () => void;
-}
-
-const bridge = (): AgentBridge | undefined =>
-  (window as unknown as { datum?: { agent?: AgentBridge } }).datum?.agent;
+import { AGENT_LABELS, agentBridge } from "../transport/agent";
+import { OpenCodeChatPanel } from "./OpenCodeChat";
 
 /** Шрифт терминала: тот же моноширинный, что у чисел в окне. */
 const MONO = '"JetBrains Mono Variable", "DejaVu Sans Mono", monospace';
@@ -74,29 +61,36 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   const termRef = useRef<Xterm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const started = useRef(false);
+  const launchId = useRef(0);
+  const [kind, setKind] = useState<AgentKind | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  // Завершился ли claude: тогда вместо терминала без процесса — кнопка
-  // перезапуска. Раньше для этого приходилось закрывать и открывать панель.
   const [exited, setExited] = useState<number | null>(null);
-  const [wanted, setWanted] = useState(false);
+  const [request, setRequest] = useState<"start" | "attach" | null>(null);
   const [ready, setReady] = useState(false);
+  const [chatMode, setChatMode] = useState(false);
+  const wantsTerminal = request !== null || ready || chatMode;
   const ask = useUi((s) => s.agentAsk);
+  const state = useUi((s) => s.agent);
+  const defaultAgent = useUi((s) => s.defaultAgent);
   const project = useDoc((s) => s.project);
   const { setAgent } = useUi.getState();
 
   const cleanupRef = useRef<(() => void) | null>(null);
 
-  // Просьба снаружи — «Агент» в строке состояния или меню.
+  // Detect running agent / default agent.
   useEffect(() => {
-    if (ask > 0) setWanted(true);
-  }, [ask]);
-
-  // claude уже работает — окно перезагрузилось после падения: подключаемся
-  // сразу, просьба была ещё до падения.
-  useEffect(() => {
-    void bridge()?.status?.().then((s) => {
-      if (s.running) setWanted(true);
+    const agent = agentBridge();
+    let active = true;
+    void agent?.settings().then((s) => {
+      if (active) useUi.getState().setDefaultAgent(s.kind);
     }).catch(() => undefined);
+    void agent?.status().then((s) => {
+      if (!active || !s.running) return;
+      setKind(s.kind);
+      if (s.kind === "opencode") { setChatMode(true); return; }
+      setRequest((before) => before ?? "attach");
+    }).catch(() => undefined);
+    return () => { active = false; };
   }, []);
 
   // Создание — при первой просьбе на ВИДИМОЙ панели. xterm меряет узел,
@@ -105,8 +99,8 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   // дожидаемся по той же причине: знакоместо меряется по нему.
   useEffect(() => {
     const host = hostRef.current;
-    const agent = bridge();
-    if (!visible || !wanted || !host || !agent || termRef.current) return;
+    const agent = agentBridge();
+    if (!visible || !wantsTerminal || !host || !agent || termRef.current) return;
     let cancelled = false;
 
     void document.fonts.load(`13px ${MONO}`).catch(() => undefined).then(() => {
@@ -128,9 +122,12 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
       fitRef.current = fit;
 
       term.onData((data) => agent.write(data));
+      const grabFocus = () => term.focus();
+      host.addEventListener("pointerdown", grabFocus);
       const offData = agent.onData((chunk) => term.write(chunk));
       const offExit = agent.onExit((code) => {
-        term.writeln(`\r\n\x1b[90m— claude завершился, код ${code} —\x1b[0m`);
+        term.writeln(`\r\n\x1b[90m— агент завершился, код ${code} —\x1b[0m`);
+        launchId.current++;
         started.current = false;
         setExited(code);
         setAgent("exited");
@@ -149,6 +146,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
 
       cleanupRef.current = () => {
         observer.disconnect();
+        host.removeEventListener("pointerdown", grabFocus);
         offData();
         offExit();
         term.dispose();
@@ -159,108 +157,150 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [visible, wanted, setAgent]);
+  }, [visible, wantsTerminal, setAgent]);
 
   // Разбор — только при закрытии окна. Скрытие панели терминал не трогает:
   // разговор с агентом обязан пережить случайное нажатие на «скрыть».
   useEffect(() => () => cleanupRef.current?.(), []);
 
-  /** Поднять claude в терминале — при первой просьбе и по кнопке. */
-  const launch = () => {
-    const term = termRef.current;
-    const fit = fitRef.current;
-    const agent = bridge();
-    if (!term || !fit || !agent || started.current) return;
-    started.current = true;
+  // OpenCode: native chat UI, no PTY/xterm. Show immediately when selected.
+  useEffect(() => {
+    if (!visible) return;
+    if (defaultAgent !== "opencode") return;
+    setRequest(null);
     setProblem(null);
     setExited(null);
-    setAgent("starting");
-    try {
-      fit.fit();
-    } catch {
-      /* размер ещё не устоялся */
+    setChatMode(true);
+    setKind("opencode");
+    setAgent("running");
+  }, [visible, defaultAgent, setAgent]);
+
+  // If switched away from OpenCode, leave chat mode.
+  useEffect(() => {
+    if (defaultAgent === "opencode") return;
+    if (chatMode) {
+      setChatMode(false);
+      setAgent("idle");
     }
-    agent
-      .start(term.cols, term.rows)
-      .then((result) => {
-        if (!result.ok) {
-          setProblem(result.error);
-          setAgent("failed");
-          started.current = false;
-        } else {
-          if (result.backlog !== undefined) {
-            // Подключились к работающему: экран — из хвоста. То, что успело
-            // прийти до ответа, в хвосте уже есть, поэтому сначала — сброс.
-            term.reset();
-            term.write(result.backlog);
-            // Толчок размером: TUI claude перерисуется целиком под этот терминал.
-            agent.resize(term.cols, Math.max(5, term.rows - 1));
-            window.setTimeout(() => agent.resize(term.cols, term.rows), 120);
-          }
-          setAgent("running");
-          term.focus();
-        }
-      })
-      // Отказ самого IPC раньше не ловился: флаг «запущен» оставался поднятым,
-      // и терминал молчал без объяснения.
-      .catch((e: unknown) => {
-        setProblem(e instanceof Error ? e.message : String(e));
+  }, [defaultAgent, chatMode, setAgent]);
+
+  useEffect(() => {
+    if (!visible || !ready || !request) return;
+    if (defaultAgent === "opencode") return;
+    const term = termRef.current;
+    const fit = fitRef.current;
+    const agent = agentBridge();
+    if (!term || !fit || !agent) return;
+    const timer = window.setTimeout(() => {
+      setRequest(null);
+      if (started.current) return;
+      started.current = true;
+      const id = ++launchId.current;
+      setProblem(null);
+      setExited(null);
+      setAgent("starting");
+      try { fit.fit(); } catch { /* размер ещё не устоялся */ }
+      const fail = (error: string) => {
+        if (id !== launchId.current) return;
+        setProblem(error);
         setAgent("failed");
         started.current = false;
+      };
+      void agent.start(term.cols, term.rows, request === "attach").then((result) => {
+        if (id !== launchId.current) return;
+        if (!result.ok) {
+          fail(result.error);
+          return;
+        }
+        setKind(result.kind);
+        if ((result as any).chat) {
+          setChatMode(true);
+          setAgent("idle");
+          started.current = false;
+          return;
+        }
+        if ((result as any).external) {
+          term.writeln(`\r\n\x1b[90m- ${AGENT_LABELS[result.kind]} opened in external terminal -\x1b[0m`);
+          setAgent("idle");
+          started.current = false;
+          return;
+        }
+        if (result.backlog !== undefined) {
+          // ???????????? ????? ???? ????? TUI ?????????????? ???? ?????.
+          term.reset();
+          term.write(result.backlog);
+          agent.resize(term.cols, Math.max(5, term.rows - 1));
+          window.setTimeout(() => {
+            if (id === launchId.current) agent.resize(term.cols, term.rows);
+          }, 120);
+        }
+        setAgent("running");
+        term.focus();
+      }).catch((e: unknown) => {      }).catch((e: unknown) => {
+        fail(e instanceof Error ? e.message : String(e));
       });
-  };
-
-  // Терминал готов — запускаем: просьба уже была, иначе его бы не создали.
-  useEffect(() => {
-    if (!ready || started.current || exited !== null) return;
-    const id = window.setTimeout(launch, 80);
-    return () => window.clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [ready, request, setAgent, visible]);
 
   // Возврат фокуса после показа панели: без этого нажатия уходят кнопке,
   // которой её открыли, и человек печатает в пустоту.
   useEffect(() => {
-    if (!visible || !ready) return;
+    if (!visible || !ready || state !== "running") return;
     const id = window.setTimeout(() => termRef.current?.focus(), 200);
     return () => window.clearTimeout(id);
-  }, [visible, ready]);
+  }, [visible, ready, state]);
 
-  const available = Boolean(bridge());
+  // ???? ????? ??????? (Alt+Tab / ????) ? ?????????? ????? ?????????.
+  useEffect(() => {
+    if (!visible || !ready || state !== "running") return;
+    const refocus = () => termRef.current?.focus();
+    window.addEventListener("focus", refocus);
+    return () => window.removeEventListener("focus", refocus);
+  }, [visible, ready, state]);
+
+  const available = Boolean(agentBridge());
+  const intro = !chatMode && defaultAgent !== "opencode" && (state === "idle" || state === "failed") && request === null;
 
   return (
     <div className="terminal" style={{ display: visible ? "flex" : "none" }}>
-      {!wanted && (
+      {intro && (
         <div className="agent-intro">
           <div className="agent-intro-icon">
             <SquareTerminal size={26} strokeWidth={1.5} />
           </div>
           <div className="agent-intro-text">
-            <div className="agent-intro-title">Claude Code</div>
+            <div className="agent-intro-title">{AGENT_LABELS[defaultAgent]}</div>
             <div className="agent-intro-sub">
-              Ваш системный <code>claude</code> в каталоге{" "}
+              Системный агент в каталоге{" "}
               <code>{project.split("/").slice(-2).join("/") || "проекта"}</code>. Работает теми
               же операциями, что и окно: его сборки и правки появляются здесь сразу.
             </div>
           </div>
-          <button className="primary" disabled={!available} onClick={() => setWanted(true)}>
-            <Play size={13} fill="currentColor" /> Запустить Claude Code
+          <button className="primary" disabled={!available} onClick={() => setRequest("start")}>
+            <Play size={13} fill="currentColor" /> Запустить {AGENT_LABELS[defaultAgent]}
           </button>
         </div>
       )}
       {problem && <div className="alert">{problem}</div>}
       {exited !== null && !problem && (
         <div className="terminal-exit">
-          <span className="dim">claude завершился (код {exited}).</span>
-          <button className="ghost" onClick={launch}>
-            <RotateCcw size={13} /> Перезапустить
+          <span className="dim">{kind ? AGENT_LABELS[kind] : "Агент"} завершился (код {exited}).</span>
+          <button className="ghost" onClick={() => setRequest("start")} disabled={request !== null}>
+            <RotateCcw size={13} /> Запустить {AGENT_LABELS[defaultAgent]}
           </button>
+        </div>
+      )}
+      {chatMode && agentBridge() && (
+        <div style={{ flex: 1, minHeight: 0, display: wantsTerminal && !intro ? "flex" : "none", flexDirection: "column" }}>
+          <OpenCodeChatPanel agent={agentBridge()!} visible={visible && wantsTerminal && !intro} />
         </div>
       )}
       <div
         ref={hostRef}
         className="terminal-host"
-        style={{ display: wanted ? "block" : "none" }}
+        tabIndex={0}
+        style={{ display: !chatMode && wantsTerminal && !intro ? "block" : "none" }}
         onMouseDown={() => termRef.current?.focus()}
       />
     </div>

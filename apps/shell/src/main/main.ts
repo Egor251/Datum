@@ -11,11 +11,13 @@
  * гасится. Прежде оболочка перезапускалась целиком, и окно на секунду
  * пропадало с экрана.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, screen } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, type IpcMainInvokeEvent } from "electron";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { Agent } from "./agent";
+import { Agent, AGENT_LABELS } from "./agent";
+import { OpenCodeChat, listOpencodeModels } from "./opencode";
+import { loadAgentSettings, saveAgentSettings } from "./agent-settings";
 import { ARCHIVE_SUFFIX, archiveFromArgv, unpackArchive } from "./archive";
 import { Backend, type Handshake } from "./backend";
 import { contextSize } from "./context";
@@ -34,6 +36,7 @@ const gpuMode = chooseGpu(app);
 
 let backend = new Backend();
 const agent = new Agent();
+const ocChat = new OpenCodeChat();
 let handshake: Handshake | null = null;
 let win: BrowserWindow | null = null;
 /** Происхождение окна — меняется вместе с сервером при открытии другого проекта. */
@@ -113,7 +116,7 @@ ipcMain.handle("datum:open-archive", async () => {
  * Открыть проект в том же окне. Порядок важен: сначала НОВЫЙ сервер (не
  * поднялся — прежний проект на месте), потом охрана сессии на его
  * происхождение, загрузка окна с него — и только после этого прежний сервер
- * гасится. `claude` останавливается: он работал в каталоге прежнего проекта и
+ * гасится. Агент останавливается: он работал в каталоге прежнего проекта и
  * говорил с прежним сервером; снова он запускается по просьбе, как и при
  * открытии окна.
  */
@@ -135,9 +138,9 @@ async function switchProject(
     watchBackend(next);
     // Картинка для списка проектов — пока окно ещё показывает прежний.
     if (!keepAgent) await saveThumb();
-    // Тот же проект после гибели сервера — `claude` остаётся: его MCP-клиент
+    // Тот же проект после гибели сервера — агент остаётся: его MCP-клиент
     // выбирает сервер на каждый вызов и найдёт новый по объявлению проекта.
-    if (!keepAgent) agent.stop();
+    if (!keepAgent) { agent.stop(); ocChat.reset(); }
     const previous = backend;
     backend = next;
     handshake = shake;
@@ -353,30 +356,132 @@ ipcMain.handle("datum:layout:load", () => loadLayout());
 ipcMain.on("datum:layout:save", (_event, data: unknown) => saveLayout(data));
 
 // ------------------------------------------------------------- терминал
-// Мост до системного `claude`. Поверхность узкая нарочно: окно исполняет код,
+// Мост до системного агента. Поверхность узкая нарочно: окно исполняет код,
 // собранный из исходников проекта, и чем меньше ему доступно, тем меньше цена
 // ошибки в нём.
-ipcMain.handle("datum:agent:start", (_event, size: { cols: number; rows: number }) => {
-  if (!handshake) return { ok: false, error: "сервер ещё не готов" };
+function isDatumWindow(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return Boolean(frame && win && !win.isDestroyed() && event.sender === win.webContents &&
+    frame === win.webContents.mainFrame && frame.url.startsWith(`${origin}/`));
+}
+
+ipcMain.handle("datum:agent:settings", (event) => {
+  if (!isDatumWindow(event)) throw new Error("Настройки доступны только в окне Datum.");
+  return loadAgentSettings();
+});
+ipcMain.handle("datum:agent:save-settings", (event, data: unknown) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Настройки доступны только в окне Datum." };
+  return saveAgentSettings(data);
+});
+ipcMain.handle("datum:agent:start", (event, size?: { cols: number; rows: number; attachOnly?: boolean }) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Сервер ещё не готов." };
+  if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows) ||
+      size.cols < 1 || size.cols > 1000 || size.rows < 1 || size.rows > 1000) {
+    return { ok: false, error: "Недопустимый размер терминала." };
+  }
   return agent.start(
     { port: handshake.port, token: handshake.token, project: handshake.project },
     size,
     (chunk) => win?.webContents.send("datum:agent:data", chunk),
     (code) => win?.webContents.send("datum:agent:exit", code),
+    loadAgentSettings(),
+    size.attachOnly === true,
   );
 });
-ipcMain.handle("datum:agent:status", () => ({ running: agent.running }));
+ipcMain.handle("datum:agent:status", () => ({ running: agent.running, kind: agent.kind }));
 // Сколько контекста занято у идущего `claude` — число для строки состояния
 // (из журнала его сессии; текст разговора окну не отдаётся). Минута запаса на
 // расхождение часов записи: журнал, не тронутый с запуска, — прошлая сессия.
 ipcMain.handle("datum:agent:context", () => {
-  if (!agent.running || !handshake) return null;
+  if (agent.kind !== "claude" || !handshake) return null;
   return contextSize(handshake.project, agent.startedAt - 60_000);
 });
 ipcMain.on("datum:agent:write", (_event, data: string) => agent.write(data));
 ipcMain.on("datum:agent:resize", (_event, cols: number, rows: number) =>
   agent.resize(cols, rows));
-ipcMain.on("datum:agent:stop", () => agent.stop());
+ipcMain.on("datum:agent:stop", () => { agent.stop(); ocChat.abort(); });
+
+
+ipcMain.handle("datum:opencode:send", (event, prompt: unknown, opts?: unknown) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "Пустой запрос." };
+  const o = (opts && typeof opts === "object") ? (opts as Record<string, unknown>) : {};
+  const model = typeof o.model === "string" && o.model.trim() ? o.model.trim() : undefined;
+  const agent = typeof o.agent === "string" && o.agent.trim() ? o.agent.trim() : undefined;
+  return ocChat.send(
+    prompt,
+    { port: handshake.port, token: handshake.token, project: handshake.project },
+    loadAgentSettings(),
+    { model, agent },
+    (ev) => win?.webContents.send("datum:opencode:event", ev),
+  );
+});
+ipcMain.handle("datum:opencode:models", async (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  return await listOpencodeModels();
+});
+ipcMain.handle("datum:opencode:abort", (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.abort();
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:reset", (event) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.reset();
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:status", () => ({ busy: ocChat.busy, sessionID: ocChat.session, configured: ocChat.configured }));
+
+  ipcMain.handle("datum:project:validate", async () => {
+    const root = activeProject;
+    if (!root) return { ok: false, error: "?????? ?? ??????." };
+    try {
+      const { spawnSync } = await import("node:child_process");
+      const code = [
+        "from datum.doc.project import Project",
+        "import json,sys",
+        "p=sys.argv[1]",
+        "try:",
+        "  pr=Project.open(p)",
+        "  print(json.dumps({'ok':True,'name':getattr(pr,'name',p),'parts':len(getattr(pr,'parts',{}))}, ensure_ascii=False))",
+        "except Exception as e:",
+        "  print(json.dumps({'ok':False,'error':str(e)}, ensure_ascii=False))",
+      ].join("\n");
+      const r = spawnSync(pythonExe, ["-c", code, root], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+      const out = (r.stdout || "").trim().split(/\r?\n/).filter(Boolean).pop() || "";
+      if (out) return JSON.parse(out);
+      return { ok: false, error: (r.stderr || r.error?.message || "Validation failed").trim() };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+ipcMain.handle("datum:opencode:session:set", (event, id: unknown) => {
+  if (!isDatumWindow(event)) return { ok: false, error: "Нет доступа." };
+  ocChat.setSession(typeof id === "string" && id ? id : null);
+  return { ok: true };
+});
+ipcMain.handle("datum:opencode:history:get", (event) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  try {
+    const file = path.join(handshake.project, ".opencode", "datum-chat.json");
+    if (!fs.existsSync(file)) return { ok: true, history: { messages: [], sessionID: null } };
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { ok: true, history: { messages: Array.isArray(j?.messages) ? j.messages : [], sessionID: typeof j?.sessionID === "string" ? j.sessionID : null } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
+ipcMain.handle("datum:opencode:history:set", (event, history: unknown) => {
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Окно не готово." };
+  try {
+    const dir = path.join(handshake.project, ".opencode");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "datum-chat.json"), JSON.stringify(history ?? { messages: [] }, null, 2), "utf8");
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+});
 
 async function createWindow(): Promise<void> {
   // Окно открывается на ОСНОВНОМ экране и по его размеру. Без этого Electron
@@ -419,7 +524,7 @@ async function createWindow(): Promise<void> {
     console.log(`  окно [${level}] ${text}`);
   });
   // Процесс отрисовки убит (чаще всего — нехваткой памяти): окно
-  // перезагружается само. Сервер проекта и claude живут в этом процессе и
+  // перезагружается само. Сервер проекта и агент живут в этом процессе и
   // его потомках, так что страница подключается к ним же — проект, агент и
   // его разговор на месте. Падает снова и снова — не крутимся, а говорим.
   win.webContents.on("render-process-gone", (_e, details) => {
@@ -432,7 +537,7 @@ async function createWindow(): Promise<void> {
       fatal("Окно падает раз за разом",
         `процесс отрисовки убит ${crashes.length} раза за ${CRASH_WINDOW_MS / 60_000} мин ` +
         `(${details.reason}). Проект и разговор агента сохранены на диске: откройте ` +
-        `проект снова, а в Claude Code — /resume.`);
+        `проект снова и возобновите сеанс агента.`);
       return;
     }
     setTimeout(() => {
@@ -475,7 +580,7 @@ async function createWindow(): Promise<void> {
   }
 
   // Крестик окна при работающем агенте — с вопросом: закрытие останавливает
-  // `claude` посреди работы (разговор потом возвращается через /resume, а
+  // его посреди работы (разговор потом можно возобновить, а
   // начатое им действие — нет). Закрытие самого приложения (сигнал, сценарий)
   // не спрашивает: там ждать ответа некому.
   win.on("close", (event) => {
@@ -484,9 +589,8 @@ async function createWindow(): Promise<void> {
     const answer = dialog.showMessageBoxSync(win, {
       type: "question",
       title: "Datum",
-      message: "Claude Code ещё работает",
-      detail: "Закрытие окна остановит его. Проект останется на диске, разговор " +
-        "можно будет продолжить командой /resume.",
+      message: `${agent.kind ? AGENT_LABELS[agent.kind] : "Агент"} ещё работает`,
+      detail: "Закрытие окна остановит агента. Проект останется на диске, разговор можно будет возобновить.",
       buttons: ["Закрыть и остановить", "Остаться"],
       defaultId: 1,
       cancelId: 1,
@@ -570,6 +674,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   quitting = true;
   agent.stop();
+  ocChat.dispose();
   backend.stop();
 });
 process.on("exit", () => {
