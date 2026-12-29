@@ -11,6 +11,7 @@ export interface ApiChatMessage {
 
 export type ApiAgentEvent =
   | { type: "message"; message: ApiChatMessage }
+  | { type: "delta"; id: string; text: string }
   | { type: "status"; status: "idle" | "running" | "error" }
   | { type: "error"; error: string };
 
@@ -44,7 +45,14 @@ async function getProxyDispatcher(proxyUrl: string | null): Promise<any | undefi
   return undefined;
 }
 
-async function postJson(url: string, body: unknown, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
+async function postChatStream(
+  url: string,
+  body: unknown,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  dispatcher: any,
+  onDelta: (delta: { text?: string; toolCalls?: any[] }) => void,
+): Promise<{ content: string; toolCalls: OpenAIToolCall[] }> {
   const init: any = {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
@@ -53,14 +61,54 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
   };
   if (dispatcher) init.dispatcher = dispatcher;
   const res = await fetch(url, init);
-  const text = await res.text();
-  let data: any = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
   if (!res.ok) {
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
     const msg = data?.error?.message || data?.error || data?.message || text || `${res.status} ${res.statusText}`;
     throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
   }
-  return data;
+  if (!res.body) return { content: "", toolCalls: [] };
+  const reader = (res.body as any).getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  const toolCalls: OpenAIToolCall[] = [];
+
+  const applyToolDelta = (deltas: any[]) => {
+    for (const d of deltas) {
+      const idx = Number(d.index ?? toolCalls.length);
+      while (toolCalls.length <= idx) toolCalls.push({ id: `call_${toolCalls.length}`, type: "function", function: { name: "", arguments: "" } });
+      if (d.id) toolCalls[idx].id = String(d.id);
+      if (d.function?.name) toolCalls[idx].function.name += String(d.function.name);
+      if (d.function?.arguments) toolCalls[idx].function.arguments += String(d.function.arguments);
+    }
+    onDelta({ toolCalls: [...toolCalls] });
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n/);
+    buffer = parts.pop() || "";
+    for (const line of parts) {
+      const m = line.match(/^data:\s*(.*)$/);
+      if (!m) continue;
+      const data = m[1].trim();
+      if (!data || data === "[DONE]") continue;
+      let json: any;
+      try { json = JSON.parse(data); } catch { continue; }
+      const delta = json?.choices?.[0]?.delta;
+      if (!delta) continue;
+      if (typeof delta.content === "string" && delta.content) {
+        content += delta.content;
+        onDelta({ text: content });
+      }
+      if (Array.isArray(delta.tool_calls)) applyToolDelta(delta.tool_calls);
+    }
+  }
+  return { content, toolCalls: toolCalls.filter((c) => c.function.name) };
 }
 
 async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
@@ -167,13 +215,26 @@ export class ApiAgent {
         return `${o.name}(${args})${o.description ? ` - ${String(o.description).slice(0, 100)}` : ""}`;
       }).join("\n");
 
+      const guessSchema = (name: string, help: string) => {
+        const n = name.toLowerCase();
+        const h = help.toLowerCase();
+        if (n === "parts" || n.endsWith("_parts") || n === "names" || n === "targets") return { type: "array", items: { type: "string" } };
+        if (n === "args" || n === "values" || n === "overrides" || n === "fields" || n === "params" && h.includes("??????")) return { type: "object" };
+        if (n.startsWith("is_") || n.startsWith("has_") || ["draft","force","hidden","bed","ghosts","arrows","checks","confirm","all"].includes(n) || h.includes("true/false") || h.includes("bool")) return { type: "boolean" };
+        if (["limit","offset","at","distance","tolerance","u","gap","step","count","width","height","depth","size"].includes(n) || h.includes("??") || h.includes("?????")) return { type: "number" };
+        if (n === "pose") return { type: "string", enum: ["print", "assembly"] };
+        return { type: "string" };
+      };
+
       const makeTool = (op: any) => {
         const props: Record<string, any> = {};
         const required: string[] = [];
         for (const a of (Array.isArray(op.args) ? op.args : [])) {
           if (!a?.name) continue;
-          props[String(a.name)] = { type: "string", description: String(a.help || a.name) };
-          if (a.required) required.push(String(a.name));
+          const argName = String(a.name);
+          const help = String(a.help || a.name);
+          props[argName] = { ...guessSchema(argName, help), description: help };
+          if (a.required) required.push(argName);
         }
         return {
           type: "function",
@@ -232,24 +293,32 @@ export class ApiAgent {
           tools,
           tool_choice: "auto",
           temperature: 0.2,
+          stream: true,
         };
-        const data = await postJson(`${baseUrl}/chat/completions`, payload, headers, signal, dispatcher);
-        const choice = data?.choices?.[0];
-        const msg = choice?.message;
-        if (!msg) throw new Error("?????? ????? ??????.");
+        const assistantId = uid();
+        this.pushMessage({ id: assistantId, role: "assistant", text: "" });
+        const { content: assistantText, toolCalls } = await postChatStream(
+          `${baseUrl}/chat/completions`, payload, headers, signal, dispatcher,
+          (delta) => {
+            if (typeof delta.text === "string") {
+              this.emit({ type: "delta" as any, id: assistantId, text: delta.text } as any);
+            }
+          },
+        );
 
-        const assistantText = typeof msg.content === "string" ? msg.content : "";
-        const toolCalls: OpenAIToolCall[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+        if (assistantText) {
+          // ensure final text is present
+          this.emit({ type: "delta" as any, id: assistantId, text: assistantText } as any);
+        } else if (!toolCalls.length) {
+          // remove empty placeholder
+          this.history = this.history.filter((m) => m.id !== assistantId);
+        }
 
         this.messages.push({
           role: "assistant",
           content: assistantText || null,
           ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
         });
-
-        if (assistantText) {
-          this.pushMessage({ id: uid(), role: "assistant", text: assistantText });
-        }
 
         if (!toolCalls.length) break;
 

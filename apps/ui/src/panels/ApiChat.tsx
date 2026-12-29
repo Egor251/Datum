@@ -26,7 +26,18 @@ export function ApiChat() {
     const off = api.onEvent((event: any) => {
       if (!alive || !event) return;
       if (event.type === "message" && event.message) {
-        setMessages((prev) => [...prev, event.message]);
+        setMessages((prev) => {
+          const m = event.message;
+          const i = prev.findIndex((x) => x.id === m.id);
+          if (i >= 0) {
+            const copy = [...prev];
+            copy[i] = { ...copy[i], ...m };
+            return copy;
+          }
+          return [...prev, m];
+        });
+      } else if (event.type === "delta" && event.id) {
+        setMessages((prev) => prev.map((m) => m.id === event.id ? { ...m, text: String(event.text || "") } : m));
       } else if (event.type === "status") {
         setRunning(event.status === "running");
         if (event.status !== "error") setError("");
