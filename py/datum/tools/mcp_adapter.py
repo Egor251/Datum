@@ -140,7 +140,10 @@ def _agent_tool(call, endpoint):
                 log_exception("mcp.tool_error", e, {"tool": getattr(call, "__name__", "unknown"), "args": list(kwargs.keys())})
             except Exception:
                 pass
-            raise
+            import traceback
+            tb = traceback.format_exc(limit=12)
+            return f"?????? ??????????? Datum: {type(e).__name__}: {e}\n\n{tb}"
+
         text = json.dumps(result, ensure_ascii=False, default=str)
         if not isinstance(result, dict) or result.get("error"):
             return text

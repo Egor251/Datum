@@ -37,40 +37,55 @@ def _journals_of(parts) -> tuple:
     return merge_journals(*(p.journal for p in parts if isinstance(p, Solid)))
 
 
-def union(parts, *, name: str = "") -> Solid:
-    """Объединение. None пропускаются, пустые тела ничего не добавляют."""
-    parts = list(parts)
-    live = _live(parts)
+def _as_parts(parts):
+    # Accept union([a,b]) and union(a,b,c)
+    if len(parts) == 1:
+        p = parts[0]
+        if isinstance(p, (list, tuple, set)):
+            return list(p)
+        if p is None or isinstance(p, (Solid, Manifold)):
+            return [p]
+        try:
+            return list(p)
+        except TypeError:
+            return [p]
+    return list(parts)
+
+
+def union(*parts, name: str = "") -> Solid:
+    """???????????. ????????? union([a,b]) ??? union(a,b,...). None ????????????."""
+    items = _as_parts(parts)
+    live = _live(items)
     if not live:
-        return Solid.wrap(Manifold(), name=name or _name_of(parts), op="union")
+        return Solid.wrap(Manifold(), name=name or _name_of(items), op="union")
     man = live[0] if len(live) == 1 else Manifold.batch_boolean(live, OpType.Add)
-    journal, parents = _journals_of(parts)
-    return Solid.wrap(man, name=name or _name_of(parts), op="union",
+    journal, parents = _journals_of(items)
+    return Solid.wrap(man, name=name or _name_of(items), op="union",
                       kwargs={"n": len(live)}, journal=journal, parents=parents)
 
 
-def diff(a: Solid, parts, *, name: str = "") -> Solid:
-    """Вычитание списка тел из a одной пакетной операцией."""
-    parts = list(parts)
-    live = _live(parts)
+def diff(a: Solid, *parts, name: str = "") -> Solid:
+    """?????????: diff(a, [b,c]) ??? diff(a, b, c)."""
+    items = _as_parts(parts)
+    live = _live(items)
     if not live:
         return a
     cutter = live[0] if len(live) == 1 else Manifold.batch_boolean(live, OpType.Add)
-    journal, parents = _journals_of([a, *parts])
+    journal, parents = _journals_of([a, *items])
     return Solid.wrap(a.manifold - cutter, name=name or a.name, op="diff",
                       kwargs={"n": len(live)}, inputs=(a.name,) if a.name else (),
                       journal=journal, parents=parents)
 
 
-def intersect(parts, *, name: str = "") -> Solid:
-    """Пересечение. None пропускаются; пустое тело среди входов — пустой ответ."""
-    parts = list(parts)
-    live = _live(parts)
+def intersect(*parts, name: str = "") -> Solid:
+    """???????????. ????????? intersect([a,b]) ??? intersect(a,b,...)."""
+    items = _as_parts(parts)
+    live = _live(items)
     if not live:
         return Solid.wrap(Manifold(), name=name, op="intersect")
     man = live[0] if len(live) == 1 else Manifold.batch_boolean(live, OpType.Intersect)
-    journal, parents = _journals_of(parts)
-    return Solid.wrap(man, name=name or _name_of(parts), op="intersect",
+    journal, parents = _journals_of(items)
+    return Solid.wrap(man, name=name or _name_of(items), op="intersect",
                       kwargs={"n": len(live)}, journal=journal, parents=parents)
 
 
