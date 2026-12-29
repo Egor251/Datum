@@ -204,8 +204,13 @@ class JobManager:
                     SERVING.reset(serving)
                 job.status = "failed" if job.result.get("error") else "done"
         except Exception as e:                    # pragma: no cover
+            try:
+                from datum.log import log_exception
+                log_exception("server.job_error", e, {"op": spec.name, "actor": job.actor, "args": list((job.kwargs or {}).keys())})
+            except Exception:
+                pass
             job.result = {"error": f"{type(e).__name__}: {e}",
-                          "report": f"ОШИБКА: {type(e).__name__}: {e}"}
+                          "report": f"??????: {type(e).__name__}: {e}"}
             job.status = "failed"
         finally:
             job.finished = time.time()
