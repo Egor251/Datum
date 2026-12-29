@@ -132,7 +132,15 @@ def _agent_tool(call, endpoint):
 
     @functools.wraps(call)
     async def tool(**kwargs):
-        result = await call(**kwargs)
+        try:
+            result = await call(**kwargs)
+        except Exception as e:
+            try:
+                from datum.log import log_exception
+                log_exception("mcp.tool_error", e, {"tool": getattr(call, "__name__", "unknown"), "args": list(kwargs.keys())})
+            except Exception:
+                pass
+            raise
         text = json.dumps(result, ensure_ascii=False, default=str)
         if not isinstance(result, dict) or result.get("error"):
             return text

@@ -22,7 +22,23 @@ def _configure_stdio() -> None:
             pass
 
 
+def _install_log_hook() -> None:
+    try:
+        from datum.log import log_exception
+    except Exception:
+        return
+    old_hook = sys.excepthook
+    def hook(exc_type, exc, tb):
+        try:
+            log_exception("cli.unhandled", exc, {"argv": sys.argv[:8]})
+        except Exception:
+            pass
+        return old_hook(exc_type, exc, tb)
+    sys.excepthook = hook
+
+
 _configure_stdio()
+_install_log_hook()
 
 from datum.tools.cli_adapter import build_parser, main
 
