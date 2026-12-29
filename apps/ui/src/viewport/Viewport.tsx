@@ -595,22 +595,22 @@ export function ViewportPanel() {
 
         <span className="vp-sep" />
 
-        <div className="deck-group" role="group" aria-label="????? ????">
-          <span className="deck-label" title="??????: ????????? ?? ????? (placement.yaml). ??????: ?????????? ??????/?????? ??? placement.">
-            ?????
+        <div className="deck-group" role="group" aria-label="Режим вида">
+          <span className="deck-label" title="Печать: раскладка на столе (placement.yaml). Сборка: координаты модели/сборки без placement.">
+            Режим
           </span>
           <button
             className={`chip-button ${viewMode === "assembly" ? "live" : ""}`}
             aria-pressed={viewMode === "assembly"}
             onClick={() => setViewMode("assembly")}
-            title="??????/????????: ??? ? ?????? (??? placement ?? ?????)"
-          >??????</button>
+            title="Сборка/механизм: как в модели (без placement на столе)"
+          >Сборка</button>
           <button
             className={`chip-button ${viewMode === "print" ? "live" : ""}`}
             aria-pressed={viewMode === "print"}
             onClick={() => setViewMode("print")}
-            title="??????: ????????? ??????? ?? ????? (placement.yaml)"
-          >??????</button>
+            title="Печать: раскладка деталей на столе (placement.yaml)"
+          >Печать</button>
         </div>
 
         <span className="vp-sep" />
