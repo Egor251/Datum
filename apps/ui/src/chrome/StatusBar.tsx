@@ -33,6 +33,7 @@ export function StatusBar() {
   const checks = useDoc((s) => s.checks);
   const selected = useDoc((s) => s.selected);
   const agent = useUi((s) => s.agent);
+  const viewMode = useUi((s) => s.viewMode);
   const draft = Object.values(parts).some((p) => p.draft);
   const { askAgent } = useUi.getState();
   const [openError, setOpenError] = useState("");
@@ -101,6 +102,9 @@ export function StatusBar() {
           черновик
         </span>
       )}
+      <span className={`status-item ${viewMode === "assembly" ? "good" : "status-dim"}`} title={viewMode === "assembly" ? "????? ??????: ?????? ? ????????? ??????????? (??? placement ?? ?????)" : "????? ??????: ????????? ?? ????? (placement.yaml)"}>
+        {viewMode === "assembly" ? "??????" : "??????"}
+      </span>
       {openError && <span className="status-item bad">{openError}</span>}
       {unknowns.length > 0 && (
         <span className="status-item warn" title="Пока есть незамеренное, снимок не готов к печати">
