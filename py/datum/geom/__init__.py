@@ -10,7 +10,7 @@
 
 from datum.geom.booleans import (compose, diff, hull, intersect, split_by_plane,
                                  union)
-from datum.geom.features import (chamfer_corners, cup, hole_z, knurl, round_corners, slab,
+from datum.geom.features import (chamfer_corners, cup, fillet, hole_z, knurl, round_corners, slab,
                                  thread)
 from datum.geom.convert import from_trimesh, to_trimesh, vertices_faces
 from datum.geom.footprint import fit_extents, footprint, min_square_angle, align_long_axis
@@ -50,7 +50,7 @@ __all__ = [
     # размещение по точкам габарита — без ручной арифметики координат
     "anchor", "align", "stack", "centre_on",
     # элементы для печати: кромки, стакан, отверстия под винт, резьба, накатка
-    "round_corners", "chamfer_corners", "slab", "cup", "hole_z", "thread", "knurl",
+    "round_corners", "chamfer_corners", "fillet", "slab", "cup", "hole_z", "thread", "knurl",
     # надписи (тиснение и гравировка)
     "text_poly", "text_z",
     # булевы

@@ -479,3 +479,18 @@ def knurl(d: float, z0: float, z1: float, x: float = 0.0, y: float = 0.0, *,
     man = (a ^ b).translate((x, y, z0))
     out = Solid.wrap(man, op="knurl", kwargs={"d": d, "pitch": pitch, "angle": angle})
     return out.renamed(name) if name else out
+
+
+def fillet(solid, radius=None, *args, **kwargs):
+    """3D fillet is not available in Datum's manifold backend.
+
+    Use 2D/profile alternatives instead:
+    - round_corners(profile, r, quad_segs=...) for 2D polygon corners
+    - slab(profile, z0, z1, fillet_top=r, fillet_bot=r) for slab edges
+    - rounded_slab(profile, z0, z1, r_top=..., r_bot=..., steps=...) for stepped rounding
+    """
+    r = radius if radius is not None else (args[0] if args else "?")
+    raise ValueError(
+        f"fillet() ??? 3D-??? ???? ?? ?????????????? (r={r}). "
+        f"????????? round_corners() ??? 2D-??????? ??? slab(..., fillet_top=..., fillet_bot=...) / rounded_slab()."
+    )
