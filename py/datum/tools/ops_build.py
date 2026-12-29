@@ -76,9 +76,9 @@ async def part_build(
         # (детали узла могут нарочно стоять в стороне от центра каждая).
         # Непечатаемые (покупное, показная сборка) на стол не ложатся — о краю
         # стола они не предупреждают и в «собраны все» не считаются.
+        printed = {n: r for n, r in results.items() if pr.parts[n].printed}
         place = []
         if pose != "assembly":
-            printed = {n: r for n, r in results.items() if pr.parts[n].printed}
             boxes = {n: bbox(r.solid) for n, r in printed.items() if r.ok and r.solid is not None}
             place = bed_warnings(boxes, pr.bed, whole=not parts and len(boxes) == len(printed))
             lines += [f"  ! {w}" for w in place]
