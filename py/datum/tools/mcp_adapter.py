@@ -111,19 +111,40 @@ def _image_paths(value, found: list[str]) -> list[str]:
     return found
 
 
+def _compact_result(result: dict) -> str:
+    """Compact text for agents: report + small key fields."""
+    import json
+
+    report = result.get("report")
+    keep_keys = {
+        "ok", "error", "file", "files", "path", "paths", "name", "names", "part", "parts",
+        "project", "created", "updated", "deleted", "moved", "count", "status", "warnings",
+        "sessionID", "image", "images",
+    }
+    small: dict = {}
+    for k, v in result.items():
+        if k == "report":
+            continue
+        if k in keep_keys or isinstance(v, (str, int, float, bool)) or v is None:
+            if isinstance(v, list) and len(v) > 20:
+                small[k] = {"count": len(v), "sample": v[:5]}
+            elif isinstance(v, dict) and len(v) > 20:
+                small[k] = {"keys": list(v.keys())[:10], "count": len(v)}
+            elif isinstance(v, str) and len(v) > 1200:
+                small[k] = v[:1200] + "..."
+            else:
+                small[k] = v
+    text = json.dumps(small, ensure_ascii=False, default=str)
+    if isinstance(report, str) and report.strip():
+        if small:
+            return report.rstrip() + "\n\n[data] " + text
+        return report
+    full = json.dumps(result, ensure_ascii=False, default=str)
+    return full if len(full) <= 6000 else full[:6000] + "...(truncated)"
+
+
 def _agent_tool(call, endpoint):
-    """Инструмент MCP: ответ операции — компактным JSON и САМИМИ картинками.
-
-    Картинки. Прежде операция отдавала путь, и агент читал PNG отдельным
-    вызовом `Read`: каждый вид стоил двух ходов, а ход при длинном контексте —
-    это перечитывание всего контекста (разбор сессий: 56…104 чтения картинок
-    на сессию). Claude Code показывает модели картинку из ответа инструмента
-    сразу. Путь в ответе остаётся — показать человеку, приложить к отчёту.
-
-    Текст. Словарь SDK сериализует с `indent=2` (в полтора раза больше знаков)
-    и вдобавок шлёт тот же ответ вторым полем — структурой. Здесь он один и
-    компактный.
-    """
+    """MCP tool wrapper for agents: compact text + PNG images."""
     import functools
     import json
     import os
@@ -133,9 +154,10 @@ def _agent_tool(call, endpoint):
     @functools.wraps(call)
     async def tool(**kwargs):
         result = await call(**kwargs)
-        text = json.dumps(result, ensure_ascii=False, default=str)
-        if not isinstance(result, dict) or result.get("error"):
-            return text
+        if not isinstance(result, dict):
+            return json.dumps(result, ensure_ascii=False, default=str)
+        if result.get("error"):
+            return json.dumps(result, ensure_ascii=False, default=str)
         root = str(kwargs.get("project") or (endpoint.project if endpoint else "") or "")
         images = []
         for rel in _image_paths(result, []):
@@ -148,16 +170,13 @@ def _agent_tool(call, endpoint):
             images.append(Image(path=path))
             if len(images) >= MAX_IMAGES:
                 break
+        text = _compact_result(result)
         return [text, *images] if images else text
 
     signature = getattr(call, "__signature__", None)
     if signature is not None:
         tool.__signature__ = signature          # type: ignore[attr-defined]
     return tool
-
-
-#: Ключ, под которым отказ в аргументах доезжает до обёртки операции.
-ARG_ERROR = "__datum_arg_error__"
 
 
 def _strict(tool) -> None:

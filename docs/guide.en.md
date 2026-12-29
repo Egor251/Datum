@@ -31,7 +31,7 @@ English translation where it helps.
 | Python **3.11** | backend; the dependency lock is built for 3.11 exactly | yes |
 | Node.js 22.12+ and npm | the window (Electron 44, Vite) | yes |
 | a C++ compiler, `make`, Python 3 | building the `node-pty` terminal module | yes |
-| [Claude Code](https://claude.com/claude-code) — or another MCP-capable agent | the agent does the work; the window, skill and critic are built for Claude Code | yes |
+| [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex/cli/) | the agent works inside the project window | yes |
 | ElegooSlicer | slicing from Datum (`datum slice`) | no |
 
 Expect about 2–3 GB on disk: Electron, the fTetWild mesher, MuJoCo and (on
@@ -118,15 +118,19 @@ the operation refused (no project, an error in a script), `130` — interrupted.
 
 ## Working with the agent
 
-Datum is an editor for an AI agent: the agent designs and computes, the human
-sets the task, answers questions and decides when it is done. It is designed
-around [Claude Code](https://claude.com/claude-code).
+Install `claude` or `codex` and sign in to the CLI from a terminal. Datum
+looks in `~/.local/bin` and on `PATH`. Use `DATUM_CLAUDE` or `DATUM_CODEX`
+to point Datum at a particular executable. Open “Настройки агента”
+(Agent settings) in the bottom panel, choose the default agent, and start it
+from the panel. If Codex asks to approve a Datum tool call, respond in the
+agent terminal.
 
-**Setup.** Install Claude Code so that `claude` is on `PATH` (or at
-`~/.local/bin/claude`; any other path — via the `DATUM_CLAUDE` variable) and
-sign in once in a terminal. In the Datum window the agent is started with the
-"Запустить Claude Code" (Start Claude Code) button in the bottom panel — it
-does not start by itself: opening the window is not yet calling the agent.
+The environment mode uses `DATUM_PROXY` when set, or the standard proxy
+variables. The direct mode disables those proxies for the agent process.
+To set a custom proxy, enter an HTTP(S) address with a port
+(for example `http://127.0.0.1:10808`). Settings are stored in
+`$XDG_CONFIG_HOME/datum/agent.json` (usually `~/.config/datum/agent.json`).
+End the current CLI session and launch the agent again to apply a change.
 
 **How to set a task.** Talk about the intent, not the commands:
 
@@ -144,21 +148,36 @@ does not start by itself: opening the window is not yet calling the agent.
 - point at things: select a part, hover the caliper and say "here" — the agent
   sees what is selected and where you are looking from.
 
-**What the built-in agent gets:**
+**What both agents get**
 
-- every Datum operation as an MCP tool (`mcp__datum__*`) — the same as the CLI
+- every Datum operation as an MCP tool — the same as the CLI
   and the window's buttons;
-- a skill with design rules (`plugin/skills/datum`), loaded as a plugin
-  (`--plugin-dir plugin`) in any project;
 - a view of the window: what is selected and hidden, where the camera looks,
   what the caliper picked (`window_state`), the whole bed as a picture
   (`scene_view`); it can also show you a part, a section or a caption
   (`window_show`);
+
+**The Claude Code plugin**
+
+- a skill with design rules (`plugin/skills/datum`), loaded as a plugin
+  (`--plugin-dir plugin`) in any project;
 - an AI critic (`plugin/agents/critic.md`): when the project is done, a fresh
   agent with read-only tools looks for what was missed (at most two rework
   rounds), and the `/datum:audit` command — an independent audit by topic;
 - the project's decision log (`JOURNAL.md`): a new session receives a project
   summary by itself and picks up where you left off.
+
+**Codex in the Datum window**
+
+The design skill and decision log summary load at startup, resume, and after
+context compaction. An independent subagent reviews the design after export,
+using the same two-round limit. To request an audit, type `Datum audit` or
+`Datum audit: printability, strength`.
+Reviewers start without the conversation history and use Datum operations on
+the open project. They ask the main agent for file excerpts or additional calculations.
+
+The rules apply to the session launched by Datum. Codex handles sign-in, user
+hooks, and tool approvals. Tested with Codex CLI 0.173.0.
 
 **Without the window.** `claude` in a plain terminal sees the tools too:
 inside a project — through the `.mcp.json` written by `datum init`; in the
@@ -167,9 +186,8 @@ up in it immediately.
 
 **Another agent.** Which agent to use is your choice: any MCP-capable agent
 connects to the same operations with `datum mcp --stdio` (or
-`.venv/bin/python -m datum.cli mcp --stdio`). The window, the skill, the
-critic and the hooks are built for Claude Code; give another agent the skill's
-rules yourself — they are in `plugin/skills/datum/SKILL.md` and
+`.venv/bin/python -m datum.cli mcp --stdio`). Share the design rules with
+other agents from `plugin/skills/datum/SKILL.md` and
 `references/`.
 
 ## Your first project
@@ -259,7 +277,7 @@ editor — the window notices the file change by itself.
   models, versions.
 - **Right** — properties of the selected part, checks worst first, parameters
   with provenance (editable right there).
-- **Bottom** — Claude Code and the call feed.
+- **Bottom** — the agent terminal and the call feed.
 
 The viewport has a view cube, X/Y/Z section, explode, and tools on the left.
 The caliper (`D`) highlights a vertex, edge, circle or arc, hole centre or a
@@ -398,8 +416,8 @@ sudo chown root node_modules/electron/dist/chrome-sandbox
 sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 ```
 
-**The agent does not start.** `claude` is not on `PATH` nor in
-`~/.local/bin`, or you have never signed in to Claude Code in a terminal.
+**The agent does not start.** Check that the selected CLI is on `PATH` or
+in `~/.local/bin`, that you have signed in, and that the selected proxy is reachable.
 
 **Anything else.** The window log is `~/.local/state/datum/window.log`, the
 backend state — `datum status`. An issue with steps to reproduce helps a lot.
