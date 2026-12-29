@@ -25,7 +25,7 @@ from typing import Annotated, Any
 from datum.tools.ops import Project, _err, _guard, project_root_only
 from datum.tools.registry import Arg, op
 
-__all__ = ["project_rename", "project_copy", "folder_for", "set_title", "NAME_MAX"]
+__all__ = ["project_rename", "project_copy", "project_validate", "folder_for", "set_title", "NAME_MAX"]
 
 NAME_MAX = 80
 #: Имя папки короче названия: путь проекта стоит в журналах, командах и ссылках.
@@ -197,5 +197,34 @@ async def project_copy(
         return {"name": title, "path": str(target), "from": str(root),
                 "report": (f"новый проект «{title}»: {target} — копия «{was}», файлов {files}; "
                            f"без кеша, корзины и выгрузки (детали соберутся при открытии)")}
+
+    return _guard(run)
+
+
+@op("project_validate", cli_name="validate", group="??????",
+    title="?????????, ??? ?????? ????????",
+    summary=("??????? ????????: ?????? ??????????? ? ???????? (datum.toml/params/parts/assembly/checks). "
+             "?? ????????? build/check ???????. ??????? ????? ??????, ????? ????? ?? ???????? ????? ? ????? ????????."),
+    exit_code=lambda r: 1 if r.get("error") else 0)
+async def project_validate(project: Project) -> dict[str, Any]:
+    def run():
+        from datum.doc.project import Project as DocProject
+        from datum.errors import ProjectError
+        root = project_root_only(project).resolve()
+        try:
+            pr = DocProject.open(str(root))
+        except ProjectError as e:
+            return _err(str(e))
+        except Exception as e:
+            return _err(f"{type(e).__name__}: {e}")
+        parts = sorted(pr.parts.keys())
+        return {
+            "ok": True,
+            "path": str(root),
+            "name": pr.name,
+            "parts": parts,
+            "part_count": len(parts),
+            "report": f"?????? ????????: {pr.name} ({len(parts)} ???????)",
+        }
 
     return _guard(run)
