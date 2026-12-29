@@ -262,15 +262,18 @@ def _validate(p: Param) -> None:
                              f"[{from_canonical(lo, p.unit):g}, {from_canonical(hi, p.unit):g}]")
     elif p.provenance == "derived":
         if not p.expr:
-            raise ParamError(f"{p.name}: производный параметр обязан иметь формулу (expr)")
+            raise ParamError(f"{p.name}: derived-параметр должен иметь формулу (expr).")
         if p.value is not None:
-            raise ParamError(f"{p.name}: у производного параметра не может быть своего "
-                             f"значения — оно вычисляется формулой")
+            raise ParamError(
+                f"{p.name}: у derived-параметра нельзя задавать value вместе с expr. "
+                f"Убери value (значение вычислится из expr) или измени provenance.")
     else:
         if p.value is None:
-            raise ParamError(f"{p.name}: параметру нужно значение")
+            raise ParamError(f"{p.name}: параметру нужно значение (value).")
         if p.expr:
-            raise ParamError(f"{p.name}: формула допустима только у производных")
+            raise ParamError(
+                f"{p.name}: expr разрешён только для derived-параметров. "
+                f"Укажи provenance: derived или убери expr.")
 
 
 class ParamProxy:

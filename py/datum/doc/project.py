@@ -337,10 +337,11 @@ class Project:
 
         for i, decl in enumerate(self.check_decls, 1):
             if not isinstance(decl, dict):
-                raise ProjectError(f"checks/checks.yaml, описание №{i}: ожидался словарь "
-                                   f"с полями id/use/args, получено {decl!r}")
+                raise ProjectError(
+                    f"checks/checks.yaml, ???????? ?{i}: ???????? ?????? ? ?????? id/use/args, "
+                    f"???????? {decl!r}. ??????: {{id: no_intersection, use: no_intersection, args: {{parts: [a, b]}}}}")
             self._spec_from_decl(decl)
-            claim(str(decl.get("id") or decl.get("use")), f"checks.yaml №{i}")
+            claim(str(decl.get("id") or decl.get("use")), f"checks.yaml ?{i}")
         for spec in self.custom_specs:
             claim(spec.id, "checks/custom.py")
         for decl in self.derived_decls():
