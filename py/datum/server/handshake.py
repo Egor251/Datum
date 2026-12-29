@@ -124,7 +124,10 @@ def announce(*, port: int, token: str, project: str) -> Path:
 
 def withdraw(path: Path | None) -> None:
     if path is not None:
-        Path(path).unlink(missing_ok=True)
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _alive(pid: int) -> bool:
