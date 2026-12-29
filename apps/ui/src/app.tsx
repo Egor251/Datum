@@ -105,6 +105,16 @@ export function App() {
 
   useEffect(() => installHotkeys(), []);
 
+  // ???????? shell/main, ???? ?? ????????????? ????????? (??? confirm ??? ??????).
+  const archive = useDoc((s) => s.info?.archive ?? null);
+  useEffect(() => {
+    const api = (window as any).datum;
+    if (!api?.setDirty) return;
+    const dirty = Boolean(archive && (archive.dirty || !archive.exists));
+    api.setDirty(dirty);
+  }, [archive?.dirty, archive?.exists, archive?.saved]);
+
+
   if (!insideShell()) return <NotInShell />;
 
   const layout = frameLayout({ leftOpen, rightOpen, dockOpen, dockHeight, leftWidth, rightWidth });

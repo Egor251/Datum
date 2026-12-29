@@ -351,6 +351,11 @@ ipcMain.handle("datum:save-archive-path", async () => {
 // Размеры панелей — в файле оболочки (`layout.ts`): у окна нет постоянного
 // хранилища, его происхождение меняется с портом сервера.
 ipcMain.handle("datum:layout:load", () => loadLayout());
+
+  let uiDirty = false;
+  ipcMain.on("datum:set-dirty", (_event, dirty: unknown) => {
+    uiDirty = Boolean(dirty);
+  });
 ipcMain.on("datum:layout:save", (_event, data: unknown) => saveLayout(data));
 
 // ------------------------------------------------------------- терминал
@@ -500,14 +505,35 @@ async function createWindow(): Promise<void> {
   // начатое им действие — нет). Закрытие самого приложения (сигнал, сценарий)
   // не спрашивает: там ждать ответа некому.
   win.on("close", (event) => {
-    if (quitting || process.env.DATUM_SCENARIO || !agent.running || !win) return;
+    if (quitting || process.env.DATUM_SCENARIO || !win) return;
+
+    if (uiDirty) {
+      event.preventDefault();
+      const answer = dialog.showMessageBoxSync(win, {
+        type: "question",
+        title: "Datum",
+        message: "???? ????????????? ?????????",
+        detail: "? ??????? ???? ????????????? ?????????. ????? ??? ???????????",
+        buttons: ["????? ??? ??????????", "??????"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (answer === 0) {
+        quitting = true;
+        uiDirty = false;
+        win.close();
+      }
+      return;
+    }
+
+    if (!agent.running) return;
     event.preventDefault();
     const answer = dialog.showMessageBoxSync(win, {
       type: "question",
       title: "Datum",
-      message: `${agent.kind ? AGENT_LABELS[agent.kind] : "Агент"} ещё работает`,
-      detail: "Закрытие окна остановит агента. Проект останется на диске, разговор можно будет возобновить.",
-      buttons: ["Закрыть и остановить", "Остаться"],
+      message: `${agent.kind ? AGENT_LABELS[agent.kind] : "?????"} ??? ????????`,
+      detail: "???????? ???? ????????? ??????. ????? ???????? ?? ?? ?????, ??????? ????????.",
+      buttons: ["??????? ? ??????????", "??????"],
       defaultId: 1,
       cancelId: 1,
     });
