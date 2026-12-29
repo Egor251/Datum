@@ -128,7 +128,8 @@ def endpoint_alive(endpoint: Endpoint) -> bool:
     if endpoint.pid:
         try:
             os.kill(endpoint.pid, 0)
-        except (ProcessLookupError, PermissionError):
+        except (ProcessLookupError, PermissionError, OSError):
+            # Windows may raise WinError 87 for invalid/dead PIDs.
             return False
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:

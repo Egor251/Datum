@@ -130,9 +130,8 @@ def withdraw(path: Path | None) -> None:
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:                        # pragma: no cover — чужой процесс
+    except (ProcessLookupError, PermissionError, OSError):
+        # Windows may raise WinError 87 for invalid/dead PIDs.
         return False
     return True
 
