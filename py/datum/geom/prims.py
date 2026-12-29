@@ -189,7 +189,7 @@ def revolve_z(pts_rz, cx: float = 0.0, cy: float = 0.0, n: int = CIRC_N, *,
 
 
 def rounded_slab(geom, z0: float, z1: float, r_top: float = 0.0, r_bot: float = 0.0,
-                 steps: int = 6, *, name: str = "") -> Solid:
+                 steps: int = 16, *, name: str = "") -> Solid:
     """Выдавливание профиля со скруглением верхней и нижней кромки.
 
     Настоящего fillet в manifold3d нет, поэтому скругление набирается стопкой

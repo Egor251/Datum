@@ -175,7 +175,7 @@ class Project:
         toml = root / "datum.toml"
         if toml.is_file():
             try:
-                manifest.update(tomllib.loads(toml.read_text(encoding="utf-8")))
+                manifest.update(tomllib.loads(toml.read_text(encoding="utf-8-sig")))
             except tomllib.TOMLDecodeError as e:
                 raise ProjectError(f"datum.toml: {e}") from e
         elif not any((root / sub).exists() for sub in ("parts", "checks", "params")):

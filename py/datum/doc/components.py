@@ -185,7 +185,7 @@ def _project_name(root: Path) -> str:
     try:
         import tomllib
 
-        return str(tomllib.loads((root / "datum.toml").read_text(encoding="utf-8"))
+        return str(tomllib.loads((root / "datum.toml").read_text(encoding="utf-8-sig"))
                    .get("name") or root.name)
     except Exception:                                # noqa: BLE001 — имя — справка
         return root.name
@@ -207,7 +207,7 @@ def load(name: str, *, library: Path | None = None) -> Component:
         raise ComponentError(f"компонента {name!r} в библиотеке нет; есть: "
                              f"{', '.join(have) if have else 'ничего'} ({library})")
     try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         text = (folder / "params.yaml").read_text(encoding="utf-8")
         params = {str(p): param_text(text, str(p)) for p in meta.get("params", [])}
         files = {}
@@ -236,7 +236,7 @@ def listing(*, library: Path | None = None) -> list[dict]:
         if folder.name.startswith(".") or not meta_path.is_file():
             continue
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             out.append({"name": folder.name, "broken": True})
             continue

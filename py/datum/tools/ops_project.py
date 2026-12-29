@@ -175,7 +175,7 @@ async def project_copy(
         import tomllib
 
         try:
-            was = str(tomllib.loads((root / "datum.toml").read_text(encoding="utf-8"))
+            was = str(tomllib.loads((root / "datum.toml").read_text(encoding="utf-8-sig"))
                       .get("name") or root.name)
         except (OSError, tomllib.TOMLDecodeError):
             was = root.name

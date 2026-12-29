@@ -84,7 +84,7 @@ def _params(root: Path) -> list[str]:
 def _checks(root: Path, now: float) -> list[str]:
     path = root / ".datum" / "last-checks.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         checks = data["checks"]
         age = _age(now - path.stat().st_mtime)
     except (OSError, ValueError, KeyError, TypeError):
@@ -133,7 +133,7 @@ def compose(root: str | Path, *, now: dt.datetime | None = None, entries: int = 
         return ""
     moment = (now or dt.datetime.now()).timestamp()
     try:
-        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (tomllib.TOMLDecodeError, OSError):
         manifest = {}
     name = str(manifest.get("name") or root.name)

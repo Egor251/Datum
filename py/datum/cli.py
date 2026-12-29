@@ -10,6 +10,20 @@ from __future__ import annotations
 
 import sys
 
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_configure_stdio()
+
 from datum.tools.cli_adapter import build_parser, main
 
 __all__ = ["main", "build_parser"]

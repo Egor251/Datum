@@ -156,19 +156,16 @@ def update(root: str | Path, change) -> dict[str, Placement]:
     одна (найдено обзором). Блокировка — `fcntl.flock` на `.datum/
     placement.lock`, и читается файл ЗАНОВО под ней, а не из кеша проекта.
     """
-    import fcntl
+    from datum.doc.filelock import exclusive_lock
 
     lock_path = Path(root) / ".datum" / "placement.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
+    with open(lock_path, "a+") as lock:
+        with exclusive_lock(lock):
             current = load(root)
             new = change(dict(current))
             save(root, new)
             return new
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def centre_of(solid) -> tuple[float, float, float]:

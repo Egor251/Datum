@@ -182,8 +182,7 @@ def read(*, file: Path | None = None) -> list[Lesson]:
 def add(*, project: str, part: str, outcome: str, text: str, material: str = "",
         printer: str = "", print_up: str = "", sign: str = "", args: dict | None = None,
         now: _dt.datetime | None = None, file: Path | None = None) -> Lesson:
-    import fcntl
-
+    from datum.doc.filelock import exclusive_lock
     from datum.doc.params_edit import write_atomically
 
     if outcome not in OUTCOMES:
@@ -199,9 +198,8 @@ def add(*, project: str, part: str, outcome: str, text: str, material: str = "",
     file = file or path()
     file.parent.mkdir(parents=True, exist_ok=True)
     # Базу пишут разные проекты и разные процессы: читать и писать — под замком.
-    with open(file.with_name(file.name + ".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
+    with open(file.with_name(file.name + ".lock"), "a+") as lock:
+        with exclusive_lock(lock):
             have = read(file=file)
             lesson = Lesson(id=f"{moment:%Y%m%d-%H%M%S}-{len(have) + 1}",
                             date=f"{moment:%Y-%m-%d}", project=project, part=part,
@@ -210,8 +208,6 @@ def add(*, project: str, part: str, outcome: str, text: str, material: str = "",
             write_atomically(file, json.dumps([asdict(x) for x in [*have, lesson]],
                                               ensure_ascii=False, indent=1) + "\n")
             return lesson
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def matching(solid_on_bed, *, material: str = "", lessons: list[Lesson] | None = None
