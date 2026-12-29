@@ -97,6 +97,15 @@ def create_app(project: str | Path, *, security: ServerSecurity | None = None,
                   lifespan=lifespan)
     app.state.datum = state
 
+    @app.exception_handler(Exception)
+    async def _log_unhandled(request: Request, exc: Exception):
+        try:
+            from datum.log import log_exception
+            log_exception("server.http_error", exc, {"method": request.method, "path": request.url.path})
+        except Exception:
+            pass
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
     # ------------------------------------------------------------ охрана
     @app.middleware("http")
     async def guard(request: Request, call_next):

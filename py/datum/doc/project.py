@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -38,6 +39,8 @@ from datum.geom.guard import GuardMode
 from datum.geom.solid import Solid
 
 __all__ = ["Project", "ProjectError", "DEFAULT_MANIFEST"]
+
+_LOAD_LOCK = threading.RLock()
 
 
 class ProjectError(RuntimeError):
@@ -167,6 +170,19 @@ class Project:
     # ---------------------------------------------------------------- открытие
     @staticmethod
     def open(path: str | Path) -> "Project":
+        with _LOAD_LOCK:
+            try:
+                return Project._open_unlocked(path)
+            except Exception as e:
+                try:
+                    from datum.log import log_exception
+                    log_exception("project.open_error", e, {"path": str(path)})
+                except Exception:
+                    pass
+                raise
+
+    @staticmethod
+    def _open_unlocked(path: str | Path) -> "Project":
         root = Path(path).resolve()
         if not root.is_dir():
             raise ProjectError(f"нет каталога проекта: {root}")
