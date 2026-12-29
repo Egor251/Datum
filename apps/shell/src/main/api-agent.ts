@@ -32,13 +32,27 @@ function uid(): string {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-async function postJson(url: string, body: unknown, headers: Record<string, string>, signal: AbortSignal): Promise<any> {
-  const res = await fetch(url, {
+async function getProxyDispatcher(proxyUrl: string | null): Promise<any | undefined> {
+  const proxy = (proxyUrl ?? process.env.DATUM_PROXY ?? process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? "").trim();
+  if (!proxy) return undefined;
+  try {
+    const undici: any = await import("undici");
+    if (undici?.ProxyAgent) return new undici.ProxyAgent(proxy);
+  } catch {
+    // ignore: fetch will run without explicit dispatcher
+  }
+  return undefined;
+}
+
+async function postJson(url: string, body: unknown, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
+  const init: any = {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
     signal,
-  });
+  };
+  if (dispatcher) init.dispatcher = dispatcher;
+  const res = await fetch(url, init);
   const text = await res.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
@@ -49,8 +63,10 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
   return data;
 }
 
-async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<any> {
-  const res = await fetch(url, { headers, signal });
+async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
+  const init: any = { headers, signal };
+  if (dispatcher) init.dispatcher = dispatcher;
+  const res = await fetch(url, init);
   const text = await res.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
@@ -143,13 +159,19 @@ export class ApiAgent {
     this.messages.push({ role: "user", content: prompt });
 
     try {
+      const dispatcher = await getProxyDispatcher(this.settings.proxy);
       const ops = await this.datumOps(signal).catch(() => []);
       const toolNames = ops.map((o: any) => String(o.name)).filter(Boolean);
+      const opBrief = ops.slice(0, 120).map((o: any) => {
+        const args = Array.isArray(o.args) ? o.args.map((a: any) => `${a.name}${a.required ? "*" : ""}`).join(", ") : "";
+        return `${o.name}(${args})${o.description ? ` - ${String(o.description).slice(0, 100)}` : ""}`;
+      }).join("\n");
+
       const tools = [{
         type: "function",
         function: {
           name: "datum_op",
-          description: "Call a Datum operation by name. Use ops from the system prompt. Args must match the op schema.",
+          description: "Call a Datum operation by name. Args is an object passed to that operation.",
           parameters: {
             type: "object",
             properties: {
@@ -166,12 +188,13 @@ export class ApiAgent {
         role: "system",
         content: [
           "You are an AI assistant inside Datum (CAD/3D printing workspace).",
-          "Use the datum_op tool to inspect or modify the project when needed.",
-          "Prefer small, safe steps. Do not guess file contents when you can read them via tools.",
-          "If a tool fails, read the error and adjust.",
-          "Datum endpoint is local and already configured.",
-          toolNames.length ? `Available Datum ops: ${toolNames.join(", ")}` : "Datum ops list unavailable; you may still try common ops like project_brief, part_build, project_validate, part_view, check_run.",
-        ].join("\n"),
+          "Use datum_op to inspect/change the project. Prefer small, safe steps.",
+          "Common flow: project_brief -> read/modify files -> part_build/project_validate/check_run -> report.",
+          "Do not guess project file contents when you can inspect with tools.",
+          "If a tool fails, read the error and adjust arguments.",
+          toolNames.length ? `Available Datum ops (${toolNames.length}): ${toolNames.join(", ")}` : "Datum ops list unavailable.",
+          opBrief ? `Op signatures:\n${opBrief}` : "",
+        ].filter(Boolean).join("\n"),
       };
 
       const headers: Record<string, string> = { authorization: `Bearer ${key}` };
@@ -185,7 +208,7 @@ export class ApiAgent {
           tool_choice: "auto",
           temperature: 0.2,
         };
-        const data = await postJson(`${baseUrl}/chat/completions`, payload, headers, signal);
+        const data = await postJson(`${baseUrl}/chat/completions`, payload, headers, signal, dispatcher);
         const choice = data?.choices?.[0];
         const msg = choice?.message;
         if (!msg) throw new Error("?????? ????? ??????.");
