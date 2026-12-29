@@ -10,6 +10,7 @@ import { useState } from "react";
 import { Fault } from "../fault";
 import { Log } from "../panels/Log";
 import { TerminalPanel } from "../panels/Terminal";
+import { ApiChat } from "../panels/ApiChat";
 import { useDoc } from "../store/doc";
 import { type DockTab, useUi } from "../store/ui";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
@@ -17,8 +18,9 @@ import { Grip } from "./Grip";
 import { DOCK_DEFAULT } from "./layout";
 
 const TABS: { key: DockTab; label: string; Icon: typeof ListTree }[] = [
-  { key: "agent", label: "Агент", Icon: SquareTerminal },
-  { key: "log", label: "Лента", Icon: ListTree },
+  { key: "agent", label: "?????", Icon: SquareTerminal },
+  { key: "log", label: "???", Icon: ListTree },
+  { key: "api", label: "API ???", Icon: SquareTerminal },
 ];
 
 export function Dock() {
@@ -68,6 +70,14 @@ export function Dock() {
           <div className="scroll pad">
             <Fault area="Лента">
               <Log />
+            </Fault>
+          </div>
+        )}
+
+        {tab === "api" && (
+          <div style={{ minHeight: 0, height: "100%" }}>
+            <Fault area="API ???">
+              <ApiChat />
             </Fault>
           </div>
         )}

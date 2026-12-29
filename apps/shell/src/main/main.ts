@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { Agent, AGENT_LABELS } from "./agent";
+import { ApiAgent } from "./api-agent";
 import { loadAgentSettings, saveAgentSettings } from "./agent-settings";
 import { ARCHIVE_SUFFIX, archiveFromArgv, unpackArchive } from "./archive";
 import { Backend, type Handshake } from "./backend";
@@ -35,6 +36,7 @@ const gpuMode = chooseGpu(app);
 
 let backend = new Backend();
 const agent = new Agent();
+const apiAgent = new ApiAgent();
 let handshake: Handshake | null = null;
 let win: BrowserWindow | null = null;
 /** Происхождение окна — меняется вместе с сервером при открытии другого проекта. */
@@ -403,6 +405,22 @@ ipcMain.on("datum:agent:write", (_event, data: string) => agent.write(data));
 ipcMain.on("datum:agent:resize", (_event, cols: number, rows: number) =>
   agent.resize(cols, rows));
 ipcMain.on("datum:agent:stop", () => agent.stop());
+  // --- API agent (OpenAI-compatible) ---
+  apiAgent.listen((event) => {
+    if (win && !win.isDestroyed()) win.webContents.send("datum:api:event", event);
+  });
+  ipcMain.handle("datum:api:history", () => ({ messages: apiAgent.getHistory(), running: apiAgent.isRunning() }));
+  ipcMain.handle("datum:api:send", async (_event, text: unknown) => {
+    if (!handshake) return { ok: false, error: "Datum backend ?? ?????." };
+    const settings = loadAgentSettings();
+    apiAgent.configure(settings);
+    apiAgent.setEndpoint({ port: handshake.port, token: handshake.token, project: handshake.project });
+    void apiAgent.send(typeof text === "string" ? text : "");
+    return { ok: true };
+  });
+  ipcMain.handle("datum:api:stop", () => { apiAgent.stop(); return { ok: true }; });
+  ipcMain.handle("datum:api:reset", () => { apiAgent.reset(); return { ok: true }; });
+
 
 async function createWindow(): Promise<void> {
   // Окно открывается на ОСНОВНОМ экране и по его размеру. Без этого Electron

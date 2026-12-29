@@ -102,4 +102,16 @@ contextBridge.exposeInMainWorld("datum", {
   setDirty: (dirty: boolean) => ipcRenderer.send("datum:set-dirty", Boolean(dirty)),
 
   agent,
+
+  apiAgent: {
+    history: () => ipcRenderer.invoke("datum:api:history") as Promise<{ messages: any[]; running: boolean }>,
+    send: (text: string) => ipcRenderer.invoke("datum:api:send", text) as Promise<{ ok: boolean; error?: string }>,
+    stop: () => ipcRenderer.invoke("datum:api:stop") as Promise<{ ok: boolean }>,
+    reset: () => ipcRenderer.invoke("datum:api:reset") as Promise<{ ok: boolean }>,
+    onEvent: (callback: (event: any) => void) => {
+      const listener = (_event: unknown, payload: any) => callback(payload);
+      ipcRenderer.on("datum:api:event", listener);
+      return () => ipcRenderer.removeListener("datum:api:event", listener);
+    },
+  },
 });
