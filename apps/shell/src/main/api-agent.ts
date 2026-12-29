@@ -331,6 +331,13 @@ export class ApiAgent {
       const headers: Record<string, string> = { authorization: `Bearer ${key}` };
       const baseUrl = api.baseUrl.replace(/\/+$/, "");
 
+      const mutatingOps = new Set([
+        "file_write", "file_edit", "file_delete", "param_set", "param_add", "param_delete",
+        "part_scaffold", "project_rename", "project_init", "project_create", "note_add",
+        "assembly_set", "bom_set", "checks_set",
+      ]);
+      const validatingOps = new Set(["project_validate", "part_build", "check_run"]);
+
       for (let step = 0; step < 8; step++) {
         const payload = {
           model: api.model,
@@ -366,6 +373,8 @@ export class ApiAgent {
 
         if (!toolCalls.length) break;
 
+        let didMutate = false;
+        let didValidate = false;
         for (const call of toolCalls) {
           if (call.type !== "function") {
             const err = `Unsupported tool call: ${call.type}`;
@@ -388,10 +397,28 @@ export class ApiAgent {
             const content = JSON.stringify(result).slice(0, 20000);
             this.messages.push({ role: "tool", tool_call_id: call.id, content });
             this.pushMessage({ id: uid(), role: "tool", name: opName, text: content.slice(0, 4000) });
+            if (mutatingOps.has(opName)) didMutate = true;
+            if (validatingOps.has(opName)) didValidate = true;
           } catch (e) {
             const err = e instanceof Error ? e.message : String(e);
             this.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: err }) });
             this.pushMessage({ id: uid(), role: "tool", name: opName, text: `Ошибка: ${err}` });
+            if (mutatingOps.has(opName)) didMutate = true;
+          }
+        }
+
+        // Auto-validate after mutations when model didn't validate/build/check itself.
+        if (didMutate && !didValidate && this.endpoint) {
+          this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: "→ project_validate (auto)" });
+          try {
+            const result = await this.callDatumOp("project_validate", {}, signal);
+            const content = JSON.stringify(result).slice(0, 20000);
+            this.messages.push({ role: "user", content: `[auto-validation after edits]\n${content}\n\nIf there are errors, fix them before finishing.` });
+            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: content.slice(0, 4000) });
+          } catch (e) {
+            const err = e instanceof Error ? e.message : String(e);
+            this.messages.push({ role: "user", content: `[auto-validation after edits failed]\n${err}\n\nFix the project before finishing.` });
+            this.pushMessage({ id: uid(), role: "tool", name: "project_validate", text: `Ошибка: ${err}` });
           }
         }
       }
