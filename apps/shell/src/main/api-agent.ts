@@ -167,11 +167,35 @@ export class ApiAgent {
         return `${o.name}(${args})${o.description ? ` - ${String(o.description).slice(0, 100)}` : ""}`;
       }).join("\n");
 
-      const tools = [{
+      const makeTool = (op: any) => {
+        const props: Record<string, any> = {};
+        const required: string[] = [];
+        for (const a of (Array.isArray(op.args) ? op.args : [])) {
+          if (!a?.name) continue;
+          props[String(a.name)] = { type: "string", description: String(a.help || a.name) };
+          if (a.required) required.push(String(a.name));
+        }
+        return {
+          type: "function",
+          function: {
+            name: String(op.name),
+            description: String(op.description || op.title || op.name).slice(0, 300),
+            parameters: {
+              type: "object",
+              properties: props,
+              ...(required.length ? { required } : {}),
+            },
+          },
+        };
+      };
+
+      const preferred = new Set(["project_brief","project_validate","part_build","check_run","part_view","section_view","scene_view","measure_distance","measure_probe","param_list","param_get","param_add","param_set","note_add","window_show","file_read","file_write","file_edit"]);
+      const opTools = ops.filter((o: any) => preferred.has(String(o.name))).slice(0, 24).map(makeTool);
+      const genericTool = {
         type: "function",
         function: {
           name: "datum_op",
-          description: "Call a Datum operation by name. Args is an object passed to that operation.",
+          description: "Call any Datum operation by name when no dedicated tool is available.",
           parameters: {
             type: "object",
             properties: {
@@ -182,13 +206,14 @@ export class ApiAgent {
             additionalProperties: false,
           },
         },
-      }];
+      };
+      const tools = [...opTools, genericTool];
 
       const system: OpenAIMessage = {
         role: "system",
         content: [
           "You are an AI assistant inside Datum (CAD/3D printing workspace).",
-          "Use datum_op to inspect/change the project. Prefer small, safe steps.",
+          "Use Datum tools to inspect/change the project. Prefer small, safe steps. You can call dedicated tools (preferred) or datum_op fallback.",
           "Common flow: project_brief -> read/modify files -> part_build/project_validate/check_run -> report.",
           "Do not guess project file contents when you can inspect with tools.",
           "If a tool fails, read the error and adjust arguments.",
@@ -229,17 +254,22 @@ export class ApiAgent {
         if (!toolCalls.length) break;
 
         for (const call of toolCalls) {
-          if (call.type !== "function" || call.function?.name !== "datum_op") {
-            const err = `Unsupported tool call: ${call.function?.name || call.type}`;
+          if (call.type !== "function") {
+            const err = `Unsupported tool call: ${call.type}`;
             this.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: err }) });
-            this.pushMessage({ id: uid(), role: "tool", name: call.function?.name || "tool", text: err });
+            this.pushMessage({ id: uid(), role: "tool", name: "tool", text: err });
             continue;
           }
-          let args: any = {};
-          try { args = JSON.parse(call.function.arguments || "{}"); } catch { args = {}; }
-          const opName = String(args.name || "");
-          const opArgs = (args.args && typeof args.args === "object") ? args.args as Record<string, unknown> : {};
-          this.pushMessage({ id: uid(), role: "tool", name: opName || "datum_op", text: `? ${opName}` });
+          let parsed: any = {};
+          try { parsed = JSON.parse(call.function.arguments || "{}"); } catch { parsed = {}; }
+          const fn = call.function?.name || "";
+          let opName = fn;
+          let opArgs: Record<string, unknown> = (parsed && typeof parsed === "object") ? parsed : {};
+          if (fn === "datum_op") {
+            opName = String(parsed.name || "");
+            opArgs = (parsed.args && typeof parsed.args === "object") ? parsed.args as Record<string, unknown> : {};
+          }
+          this.pushMessage({ id: uid(), role: "tool", name: opName || fn || "datum_op", text: `? ${opName || fn}` });
           try {
             const result = await this.callDatumOp(opName, opArgs, signal);
             const content = JSON.stringify(result).slice(0, 20000);
