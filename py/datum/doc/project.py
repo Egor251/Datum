@@ -112,7 +112,11 @@ def _load_module(path: Path, name: str):
         spec.loader.exec_module(module)
     except Exception as e:
         from datum.build.hints import with_hint
-
+        try:
+            from datum.log import log_exception
+            log_exception("project.module_load_error", e, {"file": str(path), "module": name})
+        except Exception:
+            pass
         raise ProjectError(with_hint(f"{path.name}: {type(e).__name__}: {e}", e)) from e
     return module
 
