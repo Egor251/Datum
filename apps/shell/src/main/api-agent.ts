@@ -49,6 +49,17 @@ async function getProxyDispatcher(proxyUrl: string | null): Promise<any | undefi
   return undefined;
 }
 
+async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
+  const init: any = { headers, signal };
+  if (dispatcher) init.dispatcher = dispatcher;
+  const res = await fetch(url, init);
+  const text = await res.text();
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+  if (!res.ok) throw new Error(data?.error || text || `${res.status} ${res.statusText}`);
+  return data;
+}
+
 async function postChatStream(
   url: string,
   body: unknown,
@@ -113,17 +124,6 @@ async function postChatStream(
     }
   }
   return { content, toolCalls: toolCalls.filter((c) => c.function.name) };
-}
-
-async function getJson(url: string, headers: Record<string, string>, signal: AbortSignal, dispatcher?: any): Promise<any> {
-  const init: any = { headers, signal };
-  if (dispatcher) init.dispatcher = dispatcher;
-  const res = await fetch(url, init);
-  const text = await res.text();
-  let data: any = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
-  if (!res.ok) throw new Error(data?.error || text || `${res.status} ${res.statusText}`);
-  return data;
 }
 
 export class ApiAgent {
@@ -210,7 +210,7 @@ export class ApiAgent {
   }
 
   private async callDatumOp(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<any> {
-    if (!this.endpoint) throw new Error("Datum endpoint ?? ?????????.");
+    if (!this.endpoint) throw new Error("Datum endpoint не подключён.");
     const res = await fetch(`http://127.0.0.1:${this.endpoint.port}/api/ops/${encodeURIComponent(name)}`, {
       method: "POST",
       headers: {
@@ -233,13 +233,13 @@ export class ApiAgent {
     const prompt = text.trim();
     if (!prompt || this.running) return;
     if (!this.settings || this.settings.kind !== "api" || !this.settings.api) {
-      this.emit({ type: "error", error: "API-????? ?? ????????. ???????? ????????? ?????? ? ???????? API (OpenAI-compatible)." });
+      this.emit({ type: "error", error: "API-агент не настроен. Открой настройки агента и выбери режим API (OpenAI-compatible)." });
       return;
     }
     const api = this.settings.api;
     const key = process.env[api.apiKeyEnv] || "";
     if (!key) {
-      this.emit({ type: "error", error: `?? ?????? API ???? ? env-?????????? ${api.apiKeyEnv}.` });
+      this.emit({ type: "error", error: `Не найден API ключ в env-переменной ${api.apiKeyEnv}.` });
       return;
     }
 
@@ -264,9 +264,9 @@ export class ApiAgent {
         const n = name.toLowerCase();
         const h = help.toLowerCase();
         if (n === "parts" || n.endsWith("_parts") || n === "names" || n === "targets") return { type: "array", items: { type: "string" } };
-        if (n === "args" || n === "values" || n === "overrides" || n === "fields" || n === "params" && h.includes("??????")) return { type: "object" };
-        if (n.startsWith("is_") || n.startsWith("has_") || ["draft","force","hidden","bed","ghosts","arrows","checks","confirm","all"].includes(n) || h.includes("true/false") || h.includes("bool")) return { type: "boolean" };
-        if (["limit","offset","at","distance","tolerance","u","gap","step","count","width","height","depth","size"].includes(n) || h.includes("??") || h.includes("?????")) return { type: "number" };
+        if (n === "args" || n === "values" || n === "overrides" || n === "fields" || (n === "params" && h.includes("объект"))) return { type: "object" };
+        if (n.startsWith("is_") || n.startsWith("has_") || ["draft", "force", "hidden", "bed", "ghosts", "arrows", "checks", "confirm", "all"].includes(n) || h.includes("true/false") || h.includes("bool")) return { type: "boolean" };
+        if (["limit", "offset", "at", "distance", "tolerance", "u", "gap", "step", "count", "width", "height", "depth", "size"].includes(n) || h.includes("мм") || h.includes("число")) return { type: "number" };
         if (n === "pose") return { type: "string", enum: ["print", "assembly"] };
         return { type: "string" };
       };
@@ -295,18 +295,18 @@ export class ApiAgent {
         };
       };
 
-      const preferred = new Set(["project_brief","project_validate","part_build","check_run","part_view","section_view","scene_view","measure_distance","measure_probe","param_list","param_get","param_add","param_set","note_add","window_show","file_read","file_write","file_edit"]);
+      const preferred = new Set(["project_brief", "project_validate", "part_build", "check_run", "part_view", "section_view", "scene_view", "measure_distance", "measure_probe", "param_list", "param_get", "param_add", "param_set", "note_add", "window_show", "file_read", "file_write", "file_edit"]);
       const opTools = ops.filter((o: any) => preferred.has(String(o.name))).slice(0, 24).map(makeTool);
       const genericTool = {
         type: "function",
         function: {
           name: "datum_op",
-          description: "Call any Datum operation by name when no dedicated tool is available.",
+          description: "Вызвать любую операцию Datum по имени, если нет отдельного инструмента.",
           parameters: {
             type: "object",
             properties: {
-              name: { type: "string", description: "Datum op name" },
-              args: { type: "object", description: "Arguments object for the op" },
+              name: { type: "string", description: "Имя операции Datum" },
+              args: { type: "object", description: "Аргументы операции" },
             },
             required: ["name", "args"],
             additionalProperties: false,
@@ -352,7 +352,6 @@ export class ApiAgent {
         );
 
         if (assistantText) {
-          // ensure final text is present
           this.emit({ type: "delta" as any, id: assistantId, text: assistantText } as any);
         } else if (!toolCalls.length) {
           // remove empty placeholder
@@ -383,7 +382,7 @@ export class ApiAgent {
             opName = String(parsed.name || "");
             opArgs = (parsed.args && typeof parsed.args === "object") ? parsed.args as Record<string, unknown> : {};
           }
-          this.pushMessage({ id: uid(), role: "tool", name: opName || fn || "datum_op", text: `? ${opName || fn}` });
+          this.pushMessage({ id: uid(), role: "tool", name: opName || fn || "datum_op", text: `→ ${opName || fn}` });
           try {
             const result = await this.callDatumOp(opName, opArgs, signal);
             const content = JSON.stringify(result).slice(0, 20000);
@@ -392,7 +391,7 @@ export class ApiAgent {
           } catch (e) {
             const err = e instanceof Error ? e.message : String(e);
             this.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: err }) });
-            this.pushMessage({ id: uid(), role: "tool", name: opName, text: `??????: ${err}` });
+            this.pushMessage({ id: uid(), role: "tool", name: opName, text: `Ошибка: ${err}` });
           }
         }
       }

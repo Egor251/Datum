@@ -37,7 +37,7 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
       useUi.getState().setDefaultAgent(settings.kind);
       setLoaded(true);
     }).catch(() => {
-      if (active) setProblem("?? ??????? ????????? ????????? ??????.");
+      if (active) setProblem("Не удалось загрузить настройки агента.");
     });
     return () => {
       active = false;
@@ -50,11 +50,11 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
     const agent = agentBridge();
     if (!agent || !loaded || saving) return;
     if (mode === "custom" && !proxy.trim()) {
-      setProblem("??????? ????? ?????? ? ????.");
+      setProblem("Укажите адрес прокси и порт.");
       return;
     }
     if (kind === "api" && !api.model.trim()) {
-      setProblem("??? API-?????? ??????? ??????.");
+      setProblem("Для API-режима укажите модель.");
       return;
     }
     const settings: AgentSettings = {
@@ -73,7 +73,7 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
         setProblem(result.error);
       }
     } catch {
-      setProblem("?? ??????? ????????? ????????? ??????.");
+      setProblem("Не удалось сохранить настройки агента.");
     } finally {
       setSaving(false);
     }
@@ -88,14 +88,14 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
       onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}
     >
       <div className="modal-head">
-        <h3 id="agent-settings-title">????????? ??????</h3>
-        <button className="icon-button small" aria-label="???????" disabled={saving} onClick={onClose}>
+        <h3 id="agent-settings-title">Настройки агента</h3>
+        <button className="icon-button small" aria-label="Закрыть" disabled={saving} onClick={onClose}>
           <X size={15} />
         </button>
       </div>
       <form onSubmit={(event) => void save(event)}>
         <label>
-          ????? ?? ?????????
+          Агент по умолчанию
           <select value={kind} disabled={!loaded || saving} onChange={(event) => setKind(event.target.value as AgentKind)}>
             <option value="claude">{AGENT_LABELS.claude}</option>
             <option value="codex">{AGENT_LABELS.codex}</option>
@@ -124,7 +124,7 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
               />
             </label>
             <label>
-              ?????? (???????? qwen2.5-coder, kimi-k2, gpt-4o-mini)
+              Модель (например qwen2.5-coder, kimi-k2, gpt-4o-mini)
               <input
                 type="text"
                 value={api.model}
@@ -135,7 +135,7 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
               />
             </label>
             <label>
-              Env-?????????? ? API ??????
+              Env-переменная с API ключом
               <input
                 type="text"
                 value={api.apiKeyEnv}
@@ -145,31 +145,31 @@ export function AgentSettingsDialog({ onClose }: { onClose: () => void }) {
                 disabled={saving}
               />
             </label>
-            <div className="sub">API-????? ?????????? OpenAI-compatible endpoint (?????? ??? ??????). ???? ??????? ?? env-??????????, ? ?? ???????? ? ????? ????????.</div>
+            <div className="sub">API-режим использует OpenAI-compatible endpoint (прямой или прокси). Ключ берётся из env-переменной, а не хранится в файле настроек.</div>
           </>
         )}
 
         <label>
-          ??????
+          Прокси
           <select value={mode} disabled={!loaded || saving} onChange={(event) => setMode(event.target.value as ProxyMode)}>
-            <option value="environment">?? ?????????</option>
-            <option value="direct">????????</option>
-            <option value="custom">???? HTTP(S)-??????</option>
+            <option value="environment">Из окружения</option>
+            <option value="direct">Напрямую</option>
+            <option value="custom">Свой HTTP(S)-прокси</option>
           </select>
         </label>
         {mode === "custom" && (
           <label>
-            ????? ?????? ? ????
+            Адрес прокси и порт
             <input
               type="text" value={proxy} onChange={(event) => setProxy(event.target.value)}
               placeholder="http://127.0.0.1:10808" spellCheck={false} disabled={saving}
             />
           </label>
         )}
-        <div className="sub">????????? ?????????? ??? ????????? ??????? ??????.</div>
+        <div className="sub">Настройки применятся при следующем запуске агента.</div>
         {problem && <div className="alert" role="alert">{problem}</div>}
         <div className="agent-settings-actions">
-          <button type="submit" className="primary" disabled={!loaded || saving}>?????????</button>
+          <button type="submit" className="primary" disabled={!loaded || saving}>Сохранить</button>
         </div>
       </form>
     </dialog>

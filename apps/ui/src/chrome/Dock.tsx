@@ -1,9 +1,5 @@
 /**
- * Нижняя панель: терминал агента и лента операций.
- *
- * Высоту тянут за верхнюю кромку (`Grip`), сколько угодно. Терминал при этом
- * переразмечается сам (его `ResizeObserver`), а свёрнутая панель терминал не
- * убивает — только прячет.
+ * Нижняя док-панель: терминал агента и лог событий.
  */
 import { ChevronDown, ListTree, Settings2, SquareTerminal } from "lucide-react";
 import { useState } from "react";
@@ -18,9 +14,9 @@ import { Grip } from "./Grip";
 import { DOCK_DEFAULT } from "./layout";
 
 const TABS: { key: DockTab; label: string; Icon: typeof ListTree }[] = [
-  { key: "agent", label: "?????", Icon: SquareTerminal },
-  { key: "log", label: "???", Icon: ListTree },
-  { key: "api", label: "API ???", Icon: SquareTerminal },
+  { key: "agent", label: "Агент", Icon: SquareTerminal },
+  { key: "log", label: "Лог", Icon: ListTree },
+  { key: "api", label: "API чат", Icon: SquareTerminal },
 ];
 
 export function Dock() {
@@ -57,7 +53,7 @@ export function Dock() {
               <Settings2 size={16} />
             </button>
           )}
-          <button className="icon-button small" title="Свернуть (`)" aria-label="Свернуть" onClick={toggleDock}>
+          <button className="icon-button small" title="Скрыть (`)" aria-label="Скрыть" onClick={toggleDock}>
             <ChevronDown size={16} />
           </button>
         </div>
@@ -68,7 +64,7 @@ export function Dock() {
         </Fault>
         {tab === "log" && (
           <div className="scroll pad">
-            <Fault area="Лента">
+            <Fault area="Лог">
               <Log />
             </Fault>
           </div>
@@ -76,7 +72,7 @@ export function Dock() {
 
         {tab === "api" && (
           <div style={{ minHeight: 0, height: "100%" }}>
-            <Fault area="API ???">
+            <Fault area="API чат">
               <ApiChat />
             </Fault>
           </div>

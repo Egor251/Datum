@@ -16,9 +16,9 @@ export interface ApiAgentSettings {
 
 export interface AgentSettings {
   kind: AgentKind;
-  /** null ? ?? ?????????; ?????? ?????? ? ?????? ??????????. */
+  /** null — из окружения; пустая строка — прямое соединение. */
   proxy: string | null;
-  /** ????????? ??? kind="api" (OpenAI-compatible). */
+  /** Настройки для kind="api" (OpenAI-compatible). */
   api: ApiAgentSettings | null;
 }
 
@@ -38,22 +38,22 @@ function settingsFile(env: NodeJS.ProcessEnv): string {
 
 function checkedApi(data: unknown): ApiAgentSettings | null {
   if (data === null || data === undefined) return null;
-  if (!data || typeof data !== "object") throw new Error("????????? API ?????? ???? ????????.");
+  if (!data || typeof data !== "object") throw new Error("Настройки API должны быть объектом.");
   const { baseUrl, model, apiKeyEnv } = data as Record<string, unknown>;
   const url = typeof baseUrl === "string" ? baseUrl.trim() : DEFAULT_API.baseUrl;
-  if (!url) throw new Error("??????? base URL API.");
-  if (!URL.canParse(url)) throw new Error("???????????? base URL API.");
+  if (!url) throw new Error("Укажите base URL API.");
+  if (!URL.canParse(url)) throw new Error("Некорректный base URL API.");
   const m = typeof model === "string" ? model.trim() : "";
   const keyEnv = typeof apiKeyEnv === "string" && apiKeyEnv.trim() ? apiKeyEnv.trim() : DEFAULT_API.apiKeyEnv;
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) throw new Error("??? env-?????????? API ????? ???????????.");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) throw new Error("Имя env-переменной API ключа некорректно.");
   return { baseUrl: url.replace(/\/+$/, ""), model: m, apiKeyEnv: keyEnv };
 }
 
 function checkedSettings(data: unknown): AgentSettings {
-  if (!data || typeof data !== "object") throw new Error("???????? ?????? ???????? ??????.");
+  if (!data || typeof data !== "object") throw new Error("Ожидался объект настроек агента.");
   const { kind, proxy, api } = data as Record<string, unknown>;
-  if (kind !== "claude" && kind !== "codex" && kind !== "opencode" && kind !== "api") throw new Error("??????????? ?????.");
-  if (proxy !== null && typeof proxy !== "string") throw new Error("???????????? ?????? ??????.");
+  if (kind !== "claude" && kind !== "codex" && kind !== "opencode" && kind !== "api") throw new Error("Неизвестный агент.");
+  if (proxy !== null && typeof proxy !== "string") throw new Error("Некорректный формат прокси.");
   let normalizedProxy: string | null = null;
   if (proxy === null) {
     normalizedProxy = null;
@@ -64,7 +64,7 @@ function checkedSettings(data: unknown): AgentSettings {
     } else {
       const match = /^https?:\/\/(?:\[[0-9a-f:.]+\]|[\w.-]+):(\d{1,5})\/?$/i.exec(address);
       if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535 || !URL.canParse(address)) {
-        throw new Error("??????? HTTP(S)-?????? ? ??????, ???????? http://127.0.0.1:10808.");
+        throw new Error("Задайте HTTP(S)-прокси с портом, например http://127.0.0.1:10808.");
       }
       const url = new URL(address);
       normalizedProxy = `${url.protocol}//${url.hostname}:${Number(match[1])}`;
@@ -73,7 +73,7 @@ function checkedSettings(data: unknown): AgentSettings {
   const apiSettings = checkedApi(api ?? null);
   if (kind === "api") {
     const a = apiSettings ?? DEFAULT_API;
-    if (!a.model) throw new Error("??? API-?????? ??????? ??????.");
+    if (!a.model) throw new Error("Для API-режима укажите модель.");
     return { kind, proxy: normalizedProxy, api: a };
   }
   return { kind, proxy: normalizedProxy, api: apiSettings };
@@ -104,8 +104,8 @@ export function saveAgentSettings(
     fs.renameSync(tmp, file);
     return { ok: true, settings };
   } catch {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* ??????? ?? ??????????? */ }
-    return { ok: false, error: "?? ??????? ????????? ????????? ??????." };
+    try { fs.rmSync(tmp, { force: true }); } catch { /* очистка по возможности */ }
+    return { ok: false, error: "Не удалось сохранить настройки агента." };
   }
 }
 
@@ -113,7 +113,7 @@ export function proxyEnvironment(
   proxy: AgentSettings["proxy"], parent: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const env = { ...parent };
-  // DATUM_PROXY ?? ??????? ?????? ? ?? ????? ????? ?????? ?????????.
+  // DATUM_PROXY на крайний случай — но новый выбор всегда побеждает.
   const configured = proxy ?? env.DATUM_PROXY?.trim() ?? null;
   if (proxy !== null) env.DATUM_PROXY = proxy;
   if (configured !== null) {

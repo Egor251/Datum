@@ -42,7 +42,7 @@ export function ApiChat() {
         setRunning(event.status === "running");
         if (event.status !== "error") setError("");
       } else if (event.type === "error") {
-        setError(String(event.error || "??????"));
+        setError(String(event.error || "Ошибка"));
       }
     });
     return () => { alive = false; off?.(); };
@@ -73,10 +73,10 @@ export function ApiChat() {
   return (
     <div className="api-chat" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div ref={listRef} style={{ flex: 1, overflow: "auto", padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-        {messages.length === 0 && <div className="sub">API-??? (OpenAI-compatible). ????????? ????? API ? ?????????? ??????, ????? ????????? ?????????.</div>}
+        {messages.length === 0 && <div className="sub">API-чат (OpenAI-compatible). Настрой режим API в настройках агента, затем отправь сообщение.</div>}
         {messages.map((m) => (
           <div key={m.id} style={{ whiteSpace: "pre-wrap", fontSize: 12, lineHeight: 1.4, opacity: m.role === "tool" ? 0.8 : 1 }}>
-            <strong>{m.role === "user" ? "??" : m.role === "assistant" ? "??????" : m.name || "tool"}:</strong> {m.text}
+            <strong>{m.role === "user" ? "Вы" : m.role === "assistant" ? "Модель" : m.name || "tool"}:</strong> {m.text}
           </div>
         ))}
         {error && <div className="alert" role="alert">{error}</div>}
@@ -86,17 +86,17 @@ export function ApiChat() {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
-          placeholder="????????? ??? API-??????..."
+          placeholder="Сообщение для API-модели..."
           style={{ flex: 1 }}
           disabled={running}
         />
-        <button className="icon-button" title="?????????" aria-label="?????????" onClick={() => void send()} disabled={running || !text.trim()}>
+        <button className="icon-button" title="Отправить" aria-label="Отправить" onClick={() => void send()} disabled={running || !text.trim()}>
           <Send size={15} />
         </button>
-        <button className="icon-button" title="????" aria-label="????" onClick={() => void stop()} disabled={!running}>
+        <button className="icon-button" title="Стоп" aria-label="Стоп" onClick={() => void stop()} disabled={!running}>
           <Square size={15} />
         </button>
-        <button className="icon-button" title="????????" aria-label="????????" onClick={() => void reset()} disabled={running}>
+        <button className="icon-button" title="Очистить" aria-label="Очистить" onClick={() => void reset()} disabled={running}>
           <Trash2 size={15} />
         </button>
       </div>
