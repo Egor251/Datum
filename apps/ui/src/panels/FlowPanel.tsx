@@ -4,6 +4,7 @@ import { Move3d, Play, Wind } from "lucide-react";
 import { runOp } from "../transport/client";
 import { useFlow } from "../store/flow";
 import { useDoc } from "../store/doc";
+import { useUi } from "../store/ui";
 
 function num(v: string, fallback = 0): number {
   const n = Number(v);
@@ -22,6 +23,8 @@ export function FlowPanel() {
 
   const selected = useDoc((s) => s.selected);
   const parts = useDoc((s) => s.parts);
+  const windTunnelMode = useUi((s) => s.windTunnelMode);
+  const { setWindTunnelMode } = useUi.getState();
   const [move, setMove] = useState<[number, number, number]>([0, 0, 0]);
   const [rotate, setRotate] = useState<[number, number, number]>([0, 0, 0]);
 
@@ -75,14 +78,20 @@ export function FlowPanel() {
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
           <Wind size={15} />
           <strong>Аэротруба / поток</strong>
+          <span className="sub" style={{ marginLeft: "auto" }}>{windTunnelMode ? "режим включён" : "режим выключен"}</span>
+          <button className={windTunnelMode ? "primary" : ""} onClick={() => setWindTunnelMode(!windTunnelMode)}>
+            {windTunnelMode ? "Выключить" : "Включить режим"}
+          </button>
         </div>
         <div className="sub">
-          Экспериментальный режим: запуск CFD playback и базовая настройка положения модели.
-          Это пока не полноценная аэротруба вокруг геометрии детали.
+          Экспериментальный режим. Сейчас можно запускать CFD playback и настраивать положение модели.
+          Для перетаскивания в viewport используй инструменты Move/Rotate (M/R) на выбранной детали.
+          Геометрия туннеля и CFD по реальной модели пока не связаны.
         </div>
       </div>
 
       <div style={{ display: "grid", gap: 8 }}>
+        <div className="sub"><strong>Поток / симуляция</strong></div>
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span style={{ width: 90 }}>Кадры</span>
           <input type="number" min={4} max={120} value={frames} onChange={(e) => setFrames(num(e.target.value, 48))} />

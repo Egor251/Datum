@@ -68,6 +68,8 @@ interface UiState {
   spread: number;
   /** ????? ???????????: ?????? (placement/????) ??? ?????? (?????????? ??????). */
   viewMode: ViewMode;
+  /** ??????????????????? ????? ???????? (?????????????). */
+  windTunnelMode: boolean;
   /**
    * Показанный ход шарниров: звено → положение (° или мм). Нет записи — звено
    * в собранном положении. Вид, а не правка: в проект не пишется.
@@ -120,6 +122,7 @@ interface UiState {
   setAt: (at: number) => void;
   setSpread: (spread: number) => void;
   setViewMode: (mode: ViewMode) => void;
+  setWindTunnelMode: (on: boolean) => void;
   /** Показать звено в положении u; 0 — вернуть на место. */
   setJoint: (name: string, u: number) => void;
   /** Все звенья — в собранное положение. */
@@ -160,6 +163,7 @@ export const useUi = create<UiState>((set, get) => ({
   at: 0,
   spread: 0,
   viewMode: "print",
+  windTunnelMode: false,
   joints: {},
   hidden: [],
   ghostShown: {},
@@ -225,6 +229,7 @@ export const useUi = create<UiState>((set, get) => ({
     set(spread > 0 ? { spread, tool: "none", plane: null, joints: {} } : { spread }),
 
   setViewMode: (viewMode) => set({ viewMode, spread: 0, joints: {} }),
+  setWindTunnelMode: (windTunnelMode) => set({ windTunnelMode }),
   setJoint: (name, u) =>
     set((s) => {
       const joints = { ...s.joints };
