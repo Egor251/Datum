@@ -169,7 +169,12 @@ def routed_callable(spec: OpSpec, pinned: Endpoint | None = None) -> Callable:
     """
     from datum.tools.isolate import isolated_callable
 
-    local = isolated_callable(spec) if spec.isolate else spec.fn
+    # Windows has no fork and its in-process fallback loses async results.
+    # Run ops directly there; POSIX keeps the proven isolated worker.
+    import os as _os
+    local = spec.fn if _os.name == "nt" else (
+        isolated_callable(spec) if spec.isolate else spec.fn
+    )
     try:
         takes_project = "project" in inspect.signature(spec.fn).parameters
     except (TypeError, ValueError):                # pragma: no cover

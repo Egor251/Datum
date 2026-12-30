@@ -38,8 +38,14 @@ def handshake_dir() -> Path:
     st = d.lstat()
     import stat as _stat
 
+    # Windows has no getuid() and no POSIX permission bits on directories.
+    if os.name == "nt":
+        owner_ok, private_ok = True, True
+    else:
+        owner_ok = st.st_uid == os.getuid()
+        private_ok = not (st.st_mode & 0o077)
     if (_stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.getuid() or st.st_mode & 0o077):
+            or not owner_ok or not private_ok):
         raise PermissionError(
             f"каталог рукопожатия {d} не наш или открыт другим (владелец {st.st_uid}, "
             f"права {_stat.S_IMODE(st.st_mode):o}) — токен туда не пишется. Задайте "
@@ -53,7 +59,10 @@ def write_handshake(*, port: int, token: str, project: str,
     payload = {"port": port, "token": token, "pid": os.getpid(), "project": project}
     # Создаём файл сразу с правами 0600: между созданием и chmod иначе есть
     # окно, в которое токен может прочитать кто угодно.
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(target, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False)
     return target
@@ -100,8 +109,14 @@ def _servers_dir() -> Path:
     st = d.lstat()
     import stat as _stat
 
+    # Windows has no getuid() and no POSIX permission bits on directories.
+    if os.name == "nt":
+        owner_ok, private_ok = True, True
+    else:
+        owner_ok = st.st_uid == os.getuid()
+        private_ok = not (st.st_mode & 0o077)
     if (_stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode)
-            or st.st_uid != os.getuid() or st.st_mode & 0o077):
+            or not owner_ok or not private_ok):
         raise PermissionError(
             f"каталог рукопожатия {d} не наш или открыт другим (владелец {st.st_uid}, "
             f"права {_stat.S_IMODE(st.st_mode):o}) — токен туда не пишется. Задайте "

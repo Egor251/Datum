@@ -157,7 +157,9 @@ class JobManager:
 
         loop = asyncio.get_running_loop()
         try:
-            if spec.isolate:
+            if spec.isolate and os.name != "nt":
+                # Windows has no fork: run the op in-process with SERVING set,
+                # same as non-isolated ops. POSIX keeps the proven worker.
                 # Файл событий «сейчас»: операция дописывает в него строки по
                 # ходу работы (`worker.emit`), сервер рассылает их, не дожидаясь
                 # результата. Во временном каталоге: туда перила пускают запись.

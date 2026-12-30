@@ -30,6 +30,7 @@ import type { DatumEvent } from "../transport/ws";
 import type { JointDTO } from "../viewport/joints";
 import type { SimNotice } from "../viewport/sim";
 import { useSim } from "./sim";
+import { useFlow } from "./flow";
 import { applyShow, parseShow } from "../viewport/show";
 import { useUi } from "./ui";
 
@@ -539,6 +540,14 @@ export const useDoc = create<DocState>((set, get) => ({
       // человек может быть посреди замера.
       const notice = parseNotice(event);
       if (notice) useSim.getState().announce(notice);
+      return;
+    }
+    if (event.t === "cfd.result") {
+      const url = typeof event.url === "string" ? event.url : null;
+      const frames = Number(event.frames ?? 0);
+      if (url && url.startsWith("/obj/")) {
+        useFlow.getState().announce({ url, frames });
+      }
       return;
     }
     if (event.t === "window.show") {

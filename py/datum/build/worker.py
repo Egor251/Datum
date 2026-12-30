@@ -29,7 +29,23 @@ from __future__ import annotations
 import json
 import os
 import pickle
-import resource
+try:
+    import resource
+except ImportError:  # Windows: no POSIX resource module
+    class _ResourceWindows:
+        RLIM_INFINITY = -1
+        RLIMIT_AS, RLIMIT_CPU, RLIMIT_FSIZE = 4, 0, 1
+        RLIMIT_NOFILE, RLIMIT_CORE = 6, 4
+
+        @staticmethod
+        def getrlimit(_what):
+            return (-1, -1)
+
+        @staticmethod
+        def setrlimit(_what, _limits):
+            return None
+
+    resource = _ResourceWindows()
 import signal
 import struct
 import tempfile
@@ -599,6 +615,44 @@ class BuildWorker:
         self._dir = Path(tempfile.mkdtemp(prefix="datum-worker-"))
         self._out = self._dir / "result.bin"
         self._started = time.perf_counter()
+
+        if not hasattr(os, "fork"):
+            # Windows has no fork. Run the operation in-process with no sandbox:
+            # correctness first, the POSIX memory/CPU limits stay a no-op here.
+            try:
+                result = self.fn(*self.args, **self.kwargs)
+                import asyncio
+                import inspect
+                import threading
+
+                if inspect.isawaitable(result):
+                    try:
+                        asyncio.get_running_loop()
+                    except RuntimeError:
+                        result = asyncio.run(result)
+                    else:
+                        # Called from a thread with a live loop (e.g. MCP server).
+                        box: dict = {}
+                        def _in_thread():
+                            box["value"] = asyncio.run(result)
+                        thread = threading.Thread(target=_in_thread)
+                        thread.start()
+                        thread.join()
+                        result = box["value"]
+                payload, mesh = result
+                payload = dict(payload)
+                payload["ms"] = (time.perf_counter() - self._started) * 1000
+                _write_payload(self._out, payload, mesh)
+            except BaseException as exc:  # noqa: BLE001
+                _write_payload(
+                    self._out,
+                    {"status": "error", "error": {
+                        "reason": type(exc).__name__, "message": str(exc)}},
+                    b"",
+                )
+            self.pid = -1
+            return self
+
         parent = os.getpid()
         pid = os.fork()
         if pid == 0:
@@ -611,6 +665,8 @@ class BuildWorker:
     def cancel(self) -> None:
         """Отменить: сперва SIGTERM, потом, если не помогло, SIGKILL."""
         self._cancelled = True
+        if self.pid == -1:                # in-process fallback: nothing to signal
+            return
         self._signal_group(signal.SIGTERM)
 
     def _signal_group(self, sig: int) -> None:
@@ -643,6 +699,11 @@ class BuildWorker:
         """Дождаться результата, соблюдая пределы по времени."""
         if self.pid is None:                      # pragma: no cover
             raise RuntimeError("не запущен")
+        if self.pid == -1:                        # Windows in-process fallback
+            ms = (time.perf_counter() - self._started) * 1000
+            outcome = self._collect(0, ms, False)
+            self._cleanup()
+            return outcome
 
         deadline = self._started + self.limits.wall_seconds
         code: int | None = None

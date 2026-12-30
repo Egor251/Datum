@@ -39,7 +39,7 @@ FOREIGN_MESH_HEADROOM_MB = 4096
              "полости, дыры и неманифольдные рёбра. Делать это до любой работы "
              "с чужой моделью."))
 async def mesh_diagnose(
-    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY", metavar="ФАЙЛ")],
+    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY/STEP", metavar="ФАЙЛ")],
 ) -> dict[str, Any]:
     from datum.geom.repair import diagnose, load_mesh
 
@@ -140,7 +140,7 @@ def _store_model(root: Path, chosen: str, *, source: Path | None, mesh, meta_ext
              "стол деталями одним шагом — import_to_bed."))
 async def import_model(
     project: Project,
-    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY")],
+    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY/STEP")],
     name: Annotated[str | None, Arg(help="имя в проекте; пусто — по имени файла")] = None,
     repair_level: Annotated[Literal["auto", "light", "remesh", "none"],
                             Arg(help="ремонт: auto, light, remesh или none")] = "auto",
@@ -197,7 +197,7 @@ async def import_model(
              "но тела объекта не отбрасываются."))
 async def import_to_bed(
     project: Project,
-    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY", metavar="ФАЙЛ")],
+    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY/STEP", metavar="ФАЙЛ")],
     name: Annotated[str | None, Arg(help="имя модели; пусто — по имени файла (у "
                                          "объектов 3MF — по их именам)")] = None,
     repair_level: Annotated[Literal["auto", "light", "remesh", "none"],
@@ -527,7 +527,7 @@ REPAIR_CLOSE_MAX = 20
              "сделанного. Без out ничего не записывает — только отчёт."),
     exit_code=lambda r: 1 if (r.get("error") or not r.get("ok", False)) else 0)
 async def mesh_repair(
-    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY", metavar="ФАЙЛ")],
+    path: Annotated[str, Arg(help="файл STL/3MF/OBJ/PLY/STEP", metavar="ФАЙЛ")],
     out: Annotated[str, Arg(help="куда записать результат")] = "",
     level: Annotated[Literal["auto", "light", "remesh"], Arg(help="auto, light или remesh")] = "auto",
     pitch: Annotated[float, Arg(help="размер вокселя при перестройке, мм; 0 — авто")] = 0.0,

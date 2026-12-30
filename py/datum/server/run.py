@@ -93,7 +93,9 @@ def serve(project: str | Path, *, host: str = "127.0.0.1", port: int = 0,
 
     # Сторож ставится ДО объявления готовности: если оболочка умерла, пока мы
     # поднимались, сервер не должен пережить её ни секунды.
-    if parent_pid:
+    # On Windows the spawned interpreter's ppid does not match the shell pid,
+    # so the Linux orphan check would kill a healthy server immediately.
+    if parent_pid and os.name != "nt":
         watch_parent(parent_pid)
 
     # Объявление для агентов в обычном терминале (см. handshake.announce) —
