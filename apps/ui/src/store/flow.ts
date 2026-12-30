@@ -9,6 +9,13 @@ export interface FlowNotice {
   frames: number;
 }
 
+export interface TunnelConfig {
+  length: number;
+  width: number;
+  height: number;
+  inletMps: number;
+}
+
 export interface FlowFrame {
   t: number;
   url: string;
@@ -30,7 +37,9 @@ interface FlowState {
   playing: boolean;
   loading: boolean;
   error: string | null;
+  tunnel: TunnelConfig;
   announce: (n: FlowNotice) => void;
+  setTunnel: (t: Partial<TunnelConfig>) => void;
   open: () => Promise<void>;
   close: () => void;
   dismiss: () => void;
@@ -45,7 +54,9 @@ export const useFlow = create<FlowState>((set, get) => ({
   playing: false,
   loading: false,
   error: null,
+  tunnel: { length: 600, width: 200, height: 200, inletMps: 10 },
   announce: (notice) => set({ notice, error: null }),
+  setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })), 
   open: async () => {
     const notice = get().notice;
     if (!notice) return;

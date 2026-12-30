@@ -169,6 +169,7 @@ export class Viewport {
   private sectionPlane: PlaneName | null = null;
   private sectionAt = 0;
   private caps = new THREE.Group();
+  private tunnel = new THREE.Group();
   private capTimer = 0;
   private capToken = 0;
   private capBusy = false;
@@ -274,7 +275,7 @@ export class Viewport {
     this.renderer.localClippingEnabled = true;
 
     this.plate = buildPlate(bed);
-    this.scene.add(this.plate.group, this.partRoot, this.ghostRoot, this.simRoot, this.marks, this.caps);
+    this.scene.add(this.plate.group, this.partRoot, this.ghostRoot, this.simRoot, this.marks, this.caps, this.tunnel);
     // Окружение — процедурная «комната» three: файла в бандле ей не нужно, а
     // блики и мягкие переходы на гранях читаются как объём даже при плоской
     // заливке.
@@ -489,6 +490,25 @@ export class Viewport {
   /** Показать или спрятать сетку и объём печати. */
   setGrid(visible: boolean): void {
     this.plate.setGrid(visible);
+    this.invalidate();
+  }
+
+  /** ????????/?????? ????? ????????? (??????? wireframe-???????). */
+  setTunnel(size: { length: number; width: number; height: number } | null): void {
+    while (this.tunnel.children.length) {
+      const c = this.tunnel.children.pop()!;
+      const m = c as THREE.LineSegments;
+      m.geometry?.dispose();
+      (m.material as THREE.Material | undefined)?.dispose?.();
+    }
+    if (!size) { this.invalidate(); return; }
+    const geom = new THREE.BoxGeometry(size.length, size.width, size.height);
+    const edges = new THREE.EdgesGeometry(geom);
+    geom.dispose();
+    const mat = new THREE.LineBasicMaterial({ color: 0x4da3ff, transparent: true, opacity: 0.6 });
+    const lines = new THREE.LineSegments(edges, mat);
+    lines.position.set(size.length / 2, 0, size.height / 2); // simple placement: inlet at x=0, centered in Y
+    this.tunnel.add(lines);
     this.invalidate();
   }
 

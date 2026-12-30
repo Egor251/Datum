@@ -33,6 +33,7 @@ import type { Matrix4 } from "three";
 
 import { useDoc } from "../store/doc";
 import { ghostVisible, moved, useUi } from "../store/ui";
+import { useFlow } from "../store/flow";
 import { runOp } from "../transport/client";
 import { endpoint } from "../transport/endpoint";
 import { Menu } from "../chrome/Menu";
@@ -121,6 +122,8 @@ export function ViewportPanel() {
   const at = useUi((s) => s.at);
   const spread = useUi((s) => s.spread);
   const viewMode = useUi((s) => s.viewMode);
+  const windTunnelMode = useUi((s) => s.windTunnelMode);
+  const tunnel = useFlow((s) => s.tunnel);
   const jointPoses = useUi((s) => s.joints);
   const prevMode = useRef(viewMode);
   useEffect(() => {
@@ -317,6 +320,10 @@ export function ViewportPanel() {
   useEffect(() => {
     sceneRef.current?.select(selected);
   }, [selected]);
+
+  useEffect(() => {
+    sceneRef.current?.setTunnel(windTunnelMode ? { length: tunnel.length, width: tunnel.width, height: tunnel.height } : null);
+  }, [windTunnelMode, tunnel.length, tunnel.width, tunnel.height, ready]);
 
   // Положения деталей — с сервера, из ответа сборки: от них считается жест.
   const build = useDoc((s) => s.build);

@@ -16,14 +16,12 @@ export function FlowPanel() {
   const [gamma, setGamma] = useState(2.0);
   const [alpha, setAlpha] = useState(0.5);
   const [nu, setNu] = useState(0.02);
-  const [tunnelLength, setTunnelLength] = useState(600);
-  const [tunnelWidth, setTunnelWidth] = useState(200);
-  const [tunnelHeight, setTunnelHeight] = useState(200);
-  const [inletMps, setInletMps] = useState(10);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const playback = useFlow((s) => s.playback);
   const announce = useFlow((s) => s.announce);
+  const tunnel = useFlow((s) => s.tunnel);
+  const setTunnel = useFlow((s) => s.setTunnel);
 
   const selected = useDoc((s) => s.selected);
   const parts = useDoc((s) => s.parts);
@@ -46,10 +44,10 @@ export function FlowPanel() {
     try {
       const res = await runOp<any>("cfd_sim", {
         frames, gamma, alpha, nu,
-        tunnel_length_mm: tunnelLength,
-        tunnel_width_mm: tunnelWidth,
-        tunnel_height_mm: tunnelHeight,
-        inlet_mps: inletMps,
+        tunnel_length_mm: tunnel.length,
+        tunnel_width_mm: tunnel.width,
+        tunnel_height_mm: tunnel.height,
+        inlet_mps: tunnel.inletMps,
       });
       const result = res.result ?? {};
       const url = result?.playback?.url;
@@ -105,10 +103,10 @@ export function FlowPanel() {
 
       <div style={{ display: "grid", gap: 8 }}>
         <div className="sub"><strong>Туннель</strong></div>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Длина (мм)</span><input type="number" value={tunnelLength} onChange={(e) => setTunnelLength(num(e.target.value, 600))} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Ширина (мм)</span><input type="number" value={tunnelWidth} onChange={(e) => setTunnelWidth(num(e.target.value, 200))} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Высота (мм)</span><input type="number" value={tunnelHeight} onChange={(e) => setTunnelHeight(num(e.target.value, 200))} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Вход (м/с)</span><input type="number" step="0.1" value={inletMps} onChange={(e) => setInletMps(num(e.target.value, 10))} /></label>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Длина (мм)</span><input type="number" value={tunnel.length} onChange={(e) => setTunnel({ length: num(e.target.value, 600) })} /></label>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Ширина (мм)</span><input type="number" value={tunnel.width} onChange={(e) => setTunnel({ width: num(e.target.value, 200) })} /></label>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Высота (мм)</span><input type="number" value={tunnel.height} onChange={(e) => setTunnel({ height: num(e.target.value, 200) })} /></label>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Вход (м/с)</span><input type="number" step="0.1" value={tunnel.inletMps} onChange={(e) => setTunnel({ inletMps: num(e.target.value, 10) })} /></label>
       </div>
 
       <div style={{ display: "grid", gap: 8, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
