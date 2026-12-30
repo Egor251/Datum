@@ -1,12 +1,13 @@
 /**
- * Нижняя док-панель: терминал агента и лог событий.
+ * Нижняя док-панель: терминал агента, лог, API чат, аэротруба.
  */
-import { ChevronDown, ListTree, Settings2, SquareTerminal } from "lucide-react";
+import { ChevronDown, ListTree, Settings2, SquareTerminal, Wind } from "lucide-react";
 import { useState } from "react";
 import { Fault } from "../fault";
 import { Log } from "../panels/Log";
 import { TerminalPanel } from "../panels/Terminal";
 import { ApiChat } from "../panels/ApiChat";
+import { FlowPanel } from "../panels/FlowPanel";
 import { useDoc } from "../store/doc";
 import { type DockTab, useUi } from "../store/ui";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
@@ -17,6 +18,7 @@ const TABS: { key: DockTab; label: string; Icon: typeof ListTree }[] = [
   { key: "agent", label: "Агент", Icon: SquareTerminal },
   { key: "log", label: "Лог", Icon: ListTree },
   { key: "api", label: "API чат", Icon: SquareTerminal },
+  { key: "flow", label: "Аэротруба", Icon: Wind },
 ];
 
 export function Dock() {
@@ -74,6 +76,14 @@ export function Dock() {
           <div style={{ minHeight: 0, height: "100%" }}>
             <Fault area="API чат">
               <ApiChat />
+            </Fault>
+          </div>
+        )}
+
+        {tab === "flow" && (
+          <div className="scroll pad">
+            <Fault area="Аэротруба">
+              <FlowPanel />
             </Fault>
           </div>
         )}
