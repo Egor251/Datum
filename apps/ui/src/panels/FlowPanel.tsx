@@ -98,7 +98,8 @@ export function FlowPanel() {
         </div>
         <div className="sub">
           Экспериментальный режим: настройка туннеля/потока, позиционирование модели и preview-поток.
-          Это ещё не CFD по реальной геометрии модели. Для drag в viewport: инструменты Move/Rotate (M/R).
+          Если выбрана деталь, используется 2D LBM-preview по сечению детали (упрощённый решатель), иначе синтетический preview.
+          Для drag в viewport: инструменты Move/Rotate (M/R).
         </div>
       </div>
 
@@ -145,7 +146,10 @@ export function FlowPanel() {
             <input style={{ width: 72 }} type="number" value={rotate[2]} onChange={(e) => setRotate([rotate[0], rotate[1], num(e.target.value)])} />
           </div>
         </div>
-        <div><button disabled={busy || !selected} onClick={() => void applyTransform()}>Применить к детали</button></div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button disabled={busy || !selected} onClick={() => void applyTransform()}>Применить к детали</button>
+          <button disabled={busy || !selected} onClick={() => { setMove([tunnel.length * 0.3, 0, tunnel.height * 0.5]); setRotate([0, 0, 0]); setMsg("Позиция выставлена (примерно центр туннеля). Нажми «Применить к детали»."); }}>Центрировать в туннеле</button>
+        </div>
       </div>
 
       {msg && <div className="sub" style={{ whiteSpace: "pre-wrap" }}>{msg}</div>}
