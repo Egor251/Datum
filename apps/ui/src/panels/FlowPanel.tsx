@@ -43,6 +43,7 @@ export function FlowPanel() {
     setMsg(null);
     try {
       const res = await runOp<any>("cfd_sim", {
+        part: selected ?? undefined,
         frames, gamma, alpha, nu,
         tunnel_length_mm: tunnel.length,
         tunnel_width_mm: tunnel.width,
