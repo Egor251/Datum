@@ -82,7 +82,8 @@ export function App() {
   const started = useRef(false);
 
   useEffect(() => {
-    if (!insideShell() || started.current) return;
+    const browserToken = new URLSearchParams(location.search).get("token");
+    if ((!insideShell() && !browserToken) || started.current) return;
     started.current = true;
     const { applyEvent, setConnected, setProject, refreshAll } = useDoc.getState();
 
@@ -114,8 +115,8 @@ export function App() {
     api.setDirty(dirty);
   }, [archive?.dirty, archive?.exists, archive?.saved]);
 
-
-  if (!insideShell()) return <NotInShell />;
+  const browserToken = new URLSearchParams(location.search).get("token");
+  if (!insideShell() && !browserToken) return <NotInShell />;
 
   const layout = frameLayout({ leftOpen, rightOpen, dockOpen, dockHeight, leftWidth, rightWidth });
 

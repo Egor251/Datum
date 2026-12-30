@@ -130,7 +130,7 @@ export function OpenCodeChatPanel({
         }
       }
     });
-    return off;
+    return () => { off(); };
   }, [agent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

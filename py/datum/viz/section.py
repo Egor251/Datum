@@ -41,7 +41,15 @@ _FONT_PATHS = (
 
 
 def _font(size: int):
-    for path in _FONT_PATHS:
+    # Сначала встроенный DejaVu из datum/assets/fonts — в минимальных образах
+    # и CI системных шрифтов нет, а PIL-шрифт без кириллицы даёт квадраты.
+    candidates = list(_FONT_PATHS)
+    try:
+        from datum.geom.text import font_path
+        candidates.insert(0, str(font_path("DejaVu Sans")))
+    except Exception:
+        pass
+    for path in candidates:
         try:
             return ImageFont.truetype(path, size)
         except OSError:

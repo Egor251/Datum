@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 from typing import Any, Callable
 
 from datum.build.worker import BuildWorker, WorkerLimits, limits_for, wait_or_cancel
@@ -42,6 +43,33 @@ def run_isolated(fn: Callable, kwargs: dict, *,
                  limits: WorkerLimits | None = None,
                  headroom_mb: int | None = None) -> dict:
     """Выполнить операцию в отдельном процессе и вернуть её словарь."""
+    if os.name == "nt":
+        # No fork on Windows: run the async op in a fresh thread with its own
+        # event loop. This avoids both `asyncio.run` in a running loop and the
+        # in-process BuildWorker fallback that lost coroutine results.
+        import asyncio
+        import inspect
+        import threading
+
+        box: dict = {}
+
+        def _run():
+            try:
+                value = fn(**kwargs)
+                if inspect.isawaitable(value):
+                    value = asyncio.run(value)
+                box["value"] = value
+            except BaseException as exc:  # noqa: BLE001
+                box["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(target=_run)
+        thread.start()
+        thread.join()
+        if "error" in box:
+            return {"error": f"WINFALLBACK: {box['error']}",
+                    "report": f"ОШИБКА WINFALLBACK: {box['error']}"}
+        return box.get("value", {})
+
     limits = limits_for(kwargs, limits or DEFAULT_LIMITS, headroom_mb=headroom_mb)
     outcome = wait_or_cancel(BuildWorker(_job(fn, kwargs), limits=limits).start())
     if outcome.ok:
@@ -66,6 +94,10 @@ def isolated_callable(spec: OpSpec, *, limits: WorkerLimits | None = None) -> Ca
 
     @functools.wraps(spec.fn)
     async def wrapper(**kwargs: Any) -> dict:
+        # Windows has no fork; the in-process fallback cannot safely await
+        # coroutines from a running loop. Execute the op directly instead.
+        if os.name == "nt":
+            return await spec.fn(**kwargs)
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             None, lambda: run_isolated(spec.fn, kwargs, limits=limits,

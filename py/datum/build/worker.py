@@ -31,8 +31,21 @@ import os
 import pickle
 try:
     import resource
-except ImportError:  # Windows
-    resource = None  # type: ignore[assignment]
+except ImportError:  # Windows: no POSIX resource module
+    class _ResourceWindows:
+        RLIM_INFINITY = -1
+        RLIMIT_AS, RLIMIT_CPU, RLIMIT_FSIZE = 4, 0, 1
+        RLIMIT_NOFILE, RLIMIT_CORE = 6, 4
+
+        @staticmethod
+        def getrlimit(_what):
+            return (-1, -1)
+
+        @staticmethod
+        def setrlimit(_what, _limits):
+            return None
+
+    resource = _ResourceWindows()
 import signal
 import struct
 import tempfile
@@ -603,39 +616,40 @@ class BuildWorker:
         self._started = time.perf_counter()
 
         if not hasattr(os, "fork"):
-            # Windows fallback: run in a background thread (no fork isolation).
-            import threading
-            self._thread_result = None
-            self._thread_done = threading.Event()
-            self.pid = -1  # marker: thread mode
-            out = str(self._out)
-            def _run():
-                global _STAGE_FILE
-                _STAGE_FILE = str(Path(out).with_name("stage.txt"))
-                _STAGES.clear()
-                try:
-                    payload, mesh = self.fn(*self.args, **self.kwargs)
-                    payload = dict(payload)
-                    payload["ms"] = (time.perf_counter() - self._started) * 1000
-                    _write_payload(Path(out), payload, mesh)
-                    self._thread_result = 0
-                except MemoryError:
+            # Windows has no fork. Run the operation in-process with no sandbox:
+            # correctness first, the POSIX memory/CPU limits stay a no-op here.
+            try:
+                result = self.fn(*self.args, **self.kwargs)
+                import asyncio
+                import inspect
+                import threading
+
+                if inspect.isawaitable(result):
                     try:
-                        _write_payload(Path(out), {"status":"error","error":{"reason":"memory","message":"out of memory"}}, b"")
-                    except Exception:
-                        pass
-                    self._thread_result = 3
-                except BaseException as e:
-                    try:
-                        _write_payload(Path(out), {"status":"error","error":{"reason":type(e).__name__,"message":str(e)}}, b"")
-                    except Exception:
-                        pass
-                    self._thread_result = 1
-                finally:
-                    self._thread_done.set()
-            t = threading.Thread(target=_run, daemon=True)
-            self._thread = t
-            t.start()
+                        asyncio.get_running_loop()
+                    except RuntimeError:
+                        result = asyncio.run(result)
+                    else:
+                        # Called from a thread with a live loop (e.g. MCP server).
+                        box: dict = {}
+                        def _in_thread():
+                            box["value"] = asyncio.run(result)
+                        thread = threading.Thread(target=_in_thread)
+                        thread.start()
+                        thread.join()
+                        result = box["value"]
+                payload, mesh = result
+                payload = dict(payload)
+                payload["ms"] = (time.perf_counter() - self._started) * 1000
+                _write_payload(self._out, payload, mesh)
+            except BaseException as exc:  # noqa: BLE001
+                _write_payload(
+                    self._out,
+                    {"status": "error", "error": {
+                        "reason": type(exc).__name__, "message": str(exc)}},
+                    b"",
+                )
+            self.pid = -1
             return self
 
         parent = os.getpid()
@@ -650,9 +664,9 @@ class BuildWorker:
     def cancel(self) -> None:
         """Cancel worker."""
         self._cancelled = True
-        if getattr(self, "_thread", None) is not None:
-            return  # can't force-kill a thread
-        self._signal_group(getattr(signal, "SIGTERM", signal.SIGINT))
+        if self.pid == -1:                # in-process fallback: nothing to signal
+            return
+        self._signal_group(signal.SIGTERM)
 
     def _signal_group(self, sig: int) -> None:
         if self.pid is None:
@@ -683,22 +697,10 @@ class BuildWorker:
     def wait(self) -> WorkerOutcome:
         """Wait for worker to finish."""
         if self.pid is None:                      # pragma: no cover
-            raise RuntimeError("worker not started")
-
-        # Windows/thread mode
-        if getattr(self, "_thread", None) is not None:
-            deadline = self._started + self.limits.wall_seconds
-            while not self._thread_done.wait(timeout=0.05):
-                if self._cancelled or time.perf_counter() >= deadline:
-                    self._cancelled = True
-                    break
-            self._thread.join(timeout=self.limits.grace_seconds)
+            raise RuntimeError("не запущен")
+        if self.pid == -1:                        # Windows in-process fallback
             ms = (time.perf_counter() - self._started) * 1000
-            code = self._thread_result if self._thread_done.is_set() else None
-            if not self._thread_done.is_set():
-                return WorkerOutcome(status="timeout", payload={}, ms=ms, exit_code=code,
-                                     message=f"worker timed out after {self.limits.wall_seconds:g}s (thread mode)")
-            outcome = self._collect(code, ms, timed_out=False)
+            outcome = self._collect(0, ms, False)
             self._cleanup()
             return outcome
 

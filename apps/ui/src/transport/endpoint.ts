@@ -119,12 +119,19 @@ let cached: Endpoint | null = null;
 export async function endpoint(): Promise<Endpoint> {
   if (cached) return cached;
   const api = bridge();
-  if (!api?.endpoint) {
-    throw new Error(
-      "окно открыто не из Datum: токена неоткуда взять. " +
-        "Запустите приложение командой npm start",
-    );
+  if (api?.endpoint) {
+    cached = await api.endpoint();
+    return cached;
   }
-  cached = await api.endpoint();
-  return cached;
+  // Browser fallback: the token can be supplied in the URL by the harness.
+  const fromUrl = new URLSearchParams(location.search).get("token");
+  const project = new URLSearchParams(location.search).get("project") ?? "";
+  if (fromUrl) {
+    cached = { token: fromUrl, project };
+    return cached;
+  }
+  throw new Error(
+    "окно открыто не из Datum: токена неоткуда взять. " +
+      "Запустите приложение командой npm start",
+  );
 }

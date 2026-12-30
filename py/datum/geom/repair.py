@@ -234,10 +234,14 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
     И так, как его печатает слайсер (`load_objects`): модификаторы — не
     геометрия, вычитаемые части вычтены.
     """
-    if Path(path).suffix.lower() == ".3mf":
+    suffix = Path(path).suffix.lower()
+    if suffix == ".3mf":
         objects, _ = load_objects(path)
         meshes = [o.mesh for o in objects]
         return meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
+    if suffix in (".step", ".stp"):
+        from datum.geom.step import load_step
+        return load_step(path)
     obj = trimesh.load(str(path), force="mesh")
     if isinstance(obj, trimesh.Scene):                  # pragma: no cover
         obj = trimesh.util.concatenate(tuple(obj.geometry.values()))

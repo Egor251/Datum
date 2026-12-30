@@ -46,6 +46,7 @@ import type { PlaneName, SceneSectionAnswer } from "./section";
 import { Viewport as Scene, type CameraListener } from "./scene";
 import { SimLauncher } from "./SimLauncher";
 import { SimPlayer } from "./SimPlayer";
+import { FlowPlayer } from "./FlowPlayer";
 import { heatColor } from "./sim";
 
 interface ProbeResponse {
@@ -692,6 +693,7 @@ export function ViewportPanel() {
       </div>
 
       <SimPlayer />
+      <FlowPlayer />
 
       <div className="vp-bar vp-bottom-right">
         <button

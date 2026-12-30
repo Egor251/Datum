@@ -69,7 +69,6 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
   const [ready, setReady] = useState(false);
   const [chatMode, setChatMode] = useState(false);
   const wantsTerminal = request !== null || ready || chatMode;
-  const ask = useUi((s) => s.agentAsk);
   const state = useUi((s) => s.agent);
   const defaultAgent = useUi((s) => s.defaultAgent);
   const project = useDoc((s) => s.project);
@@ -236,7 +235,7 @@ export function TerminalPanel({ visible }: { visible: boolean }) {
         }
         setAgent("running");
         term.focus();
-      }).catch((e: unknown) => {      }).catch((e: unknown) => {
+      }).catch((e: unknown) => {
         fail(e instanceof Error ? e.message : String(e));
       });
     }, 40);

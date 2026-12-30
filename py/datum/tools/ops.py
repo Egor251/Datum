@@ -56,6 +56,7 @@ from datum.tools.ops_window import (  # noqa: F401
 
 __all__ = ["open_project", "clear_project_cache"]
 
+from datum.tools.ops_cfd import cfd_sim, cfd_tunnel  # noqa: E402,F401
 from datum.tools import ops_sim  # noqa: E402,F401
 from datum.tools import ops_params  # noqa: E402,F401
 from datum.tools import ops_script  # noqa: E402,F401
