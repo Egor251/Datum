@@ -445,7 +445,8 @@ async def cfd_sim(
                 # чтобы расчёт оставался интерактивным на CPU.
                 res = int(max(80, min(128, round(domain_ext / max(m_ext / 9.0, 1e-6)))))
                 engine_prefix = [xlb_py, str(xlb_run)]
-                run_timeout = 1800
+                # Должно быть меньше wall_seconds (1200 c) джоб-раннера сервера.
+                run_timeout = 1100
                 engine_exe = xlb_py
             else:
                 exe = os.environ.get("DATUM_WINDTUNNEL_LBM")
