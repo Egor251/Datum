@@ -130,7 +130,7 @@ contextBridge.exposeInMainWorld("datum", {
 
   apiAgent: {
     history: () => ipcRenderer.invoke("datum:api:history") as Promise<{ messages: any[]; running: boolean }>,
-    send: (text: string) => ipcRenderer.invoke("datum:api:send", text) as Promise<{ ok: boolean; error?: string }>,
+    send: (text: string, opts?: { images?: string[] }) => ipcRenderer.invoke("datum:api:send", text, opts) as Promise<{ ok: boolean; error?: string }>,
     stop: () => ipcRenderer.invoke("datum:api:stop") as Promise<{ ok: boolean }>,
     reset: () => ipcRenderer.invoke("datum:api:reset") as Promise<{ ok: boolean }>,
     onEvent: (callback: (event: any) => void) => {

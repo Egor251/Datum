@@ -416,12 +416,15 @@ ipcMain.on("datum:agent:stop", () => { agent.stop(); ocChat.abort(); });
     if (handshake) apiAgent.setEndpoint({ port: handshake.port, token: handshake.token, project: handshake.project });
     return { messages: apiAgent.getHistory(), running: apiAgent.isRunning() };
   });
-  ipcMain.handle("datum:api:send", async (_event, text: unknown) => {
-    if (!handshake) return { ok: false, error: "Datum backend ?? ?????." };
+  ipcMain.handle("datum:api:send", async (_event, text: unknown, opts?: unknown) => {
+    if (!handshake) return { ok: false, error: "Datum backend не готов." };
     const settings = loadAgentSettings();
     apiAgent.configure(settings);
     apiAgent.setEndpoint({ port: handshake.port, token: handshake.token, project: handshake.project });
-    void apiAgent.send(typeof text === "string" ? text : "");
+    const images = (opts && typeof opts === "object" && Array.isArray((opts as Record<string, unknown>).images))
+      ? ((opts as Record<string, unknown>).images as unknown[]).filter((s): s is string => typeof s === "string" && s.startsWith("data:image/"))
+      : [];
+    void apiAgent.send(typeof text === "string" ? text : "", images);
     return { ok: true };
   });
   ipcMain.handle("datum:api:stop", () => { apiAgent.stop(); return { ok: true }; });

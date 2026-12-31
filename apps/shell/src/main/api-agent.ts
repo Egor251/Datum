@@ -11,7 +11,13 @@ export interface ApiChatMessage {
   role: ApiChatRole;
   text: string;
   name?: string;
+  /** dataURL изображений, прикреплённых к сообщению (только для живого UI). */
+  images?: string[];
 }
+
+type OpenAIContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
 
 export type ApiAgentEvent =
   | { type: "message"; message: ApiChatMessage }
@@ -27,7 +33,7 @@ type OpenAIToolCall = {
 
 type OpenAIMessage = {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | null | OpenAIContentPart[];
   tool_calls?: OpenAIToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -189,7 +195,15 @@ export class ApiAgent {
     const file = this.historyFile();
     if (!file) return;
     try {
-      fs.writeFileSync(file, JSON.stringify({ history: this.history.slice(-200), messages: this.messages.slice(-60) }, null, 2), "utf8");
+      // Картинки — тяжёлые dataURL: в истории диска оставляем только текст.
+      const history = this.history.slice(-200).map(({ images: _images, ...m }) => m);
+      const messages = this.messages.slice(-60).map((m) => {
+        if (Array.isArray(m.content)) {
+          return { ...m, content: m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n") || null };
+        }
+        return m;
+      });
+      fs.writeFileSync(file, JSON.stringify({ history, messages }, null, 2), "utf8");
     } catch {
       // ignore
     }
@@ -229,9 +243,10 @@ export class ApiAgent {
     return data;
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, images?: string[]): Promise<void> {
     const prompt = text.trim();
-    if (!prompt || this.running) return;
+    const imageUrls = Array.isArray(images) ? images.filter((s) => typeof s === "string" && s.startsWith("data:image/")) : [];
+    if ((!prompt && imageUrls.length === 0) || this.running) return;
     if (!this.settings || this.settings.kind !== "api" || !this.settings.api) {
       this.emit({ type: "error", error: "API-агент не настроен. Открой настройки агента и выбери режим API (OpenAI-compatible)." });
       return;
@@ -248,8 +263,14 @@ export class ApiAgent {
     this.abort = new AbortController();
     const signal = this.abort.signal;
     this.emit({ type: "status", status: "running" });
-    this.pushMessage({ id: uid(), role: "user", text: prompt });
-    this.messages.push({ role: "user", content: prompt });
+    this.pushMessage({ id: uid(), role: "user", text: prompt || "📷", images: imageUrls.length ? imageUrls : undefined });
+    const userContent: OpenAIMessage["content"] = imageUrls.length
+      ? [
+          ...(prompt ? [{ type: "text" as const, text: prompt }] : []),
+          ...imageUrls.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+        ]
+      : prompt;
+    this.messages.push({ role: "user", content: userContent });
 
     try {
       const dispatcher = await getProxyDispatcher(this.settings.proxy);
