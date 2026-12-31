@@ -210,15 +210,33 @@ async def cfd_sim(
     tunnel_width_mm: Annotated[float, Arg(help="Ширина туннеля, мм")] = 200.0,
     tunnel_height_mm: Annotated[float, Arg(help="Высота туннеля, мм")] = 200.0,
     inlet_mps: Annotated[float, Arg(help="Скорость на входе, м/с")] = 10.0,
+    pose_move: Annotated[list[float] | None, Arg(help="Испытательная поза трубы: сдвиг поверх assembly-геометрии, мм")] = None,
+    pose_rotate: Annotated[list[float] | None, Arg(help="Испытательная поза трубы: поворот X,Y,Z поверх assembly-геометрии, градусы")] = None,
 ) -> dict[str, Any]:
     def run():
         pr = open_project(project)
         n = max(4, min(int(frames), 120))
         dt = 0.05
         tunnel = {"length": float(tunnel_length_mm), "width": float(tunnel_width_mm), "height": float(tunnel_height_mm), "inlet_mps": float(inlet_mps)}
+        # Испытательная поза трубы — отдельный от печатного placement.yaml
+        # жёсткий трансформ поверх assembly-геометрии (поворот вокруг центра
+        # габарита + сдвиг в мм).
+        tunnel_pose = None
+        if (pose_move and any(abs(float(v)) > 1e-9 for v in pose_move)) or \
+           (pose_rotate and any(abs(float(v)) > 1e-9 for v in pose_rotate)):
+            from datum.doc import placement as _P
+            tunnel_pose = _P.Placement(
+                move=tuple(float(v) for v in (pose_move or [0, 0, 0])),
+                rotate=tuple(float(v) for v in (pose_rotate or [0, 0, 0])),
+            )
         cfg_path = Path(pr.root) / "cfd" / "tunnel.json"
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps({"tunnel": tunnel, "flow": {"gamma": gamma, "alpha": alpha, "nu": nu, "frames": n, "part": part}}, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg_path.write_text(json.dumps({
+            "tunnel": tunnel,
+            "pose": {"move": list(tunnel_pose.move) if tunnel_pose else [0, 0, 0],
+                     "rotate": list(tunnel_pose.rotate) if tunnel_pose else [0, 0, 0]},
+            "flow": {"gamma": gamma, "alpha": alpha, "nu": nu, "frames": n, "part": part},
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
 
         record = []
         mode = "synthetic-preview"
@@ -375,7 +393,13 @@ async def cfd_sim(
                 br = build.get(name)
                 if br is None or br.solid is None:
                     continue
-                verts, faces, volume, note = _mesh(br.solid)
+                solid_for_cfd = br.solid
+                # Испытательная поза трубы применяется к assembly-геометрии
+                # каноническим placement-преобразованием (вокруг центра габарита).
+                if tunnel_pose is not None and not tunnel_pose.identity:
+                    from datum.doc import placement as _P
+                    solid_for_cfd = _P.apply(solid_for_cfd, tunnel_pose)
+                verts, faces, volume, note = _mesh(solid_for_cfd)
                 if len(faces) == 0:
                     continue
                 m = _trimesh.Trimesh(vertices=verts, faces=faces, process=False)

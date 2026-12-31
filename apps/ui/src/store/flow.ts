@@ -16,6 +16,17 @@ export interface TunnelConfig {
   inletMps: number;
 }
 
+/**
+ * Испытательная поза трубы — жёсткий трансформ модели поверх assembly-геометрии
+ * (поворот вокруг центра габарита + сдвиг, мм). Отдельна от печатного
+ * placement.yaml: раскладка для печати и ориентация для аэродинамического теста
+ * — разные вещи.
+ */
+export interface TunnelPose {
+  move: [number, number, number];
+  rotate: [number, number, number];
+}
+
 export interface FlowFrame {
   t: number;
   url: string;
@@ -56,8 +67,10 @@ interface FlowState {
   simRunning: boolean;
   error: string | null;
   tunnel: TunnelConfig;
+  tunnelPose: TunnelPose;
   announce: (n: FlowNotice) => void;
   setTunnel: (t: Partial<TunnelConfig>) => void;
+  setTunnelPose: (p: Partial<TunnelPose> | TunnelPose) => void;
   setSimRunning: (v: boolean) => void;
   open: () => Promise<void>;
   loadParticles3d: (url: string) => Promise<void>;
@@ -80,8 +93,15 @@ export const useFlow = create<FlowState>((set, get) => ({
   simRunning: false,
   error: null,
   tunnel: { length: 600, width: 200, height: 200, inletMps: 10 },
+  tunnelPose: { move: [0, 0, 0], rotate: [0, 0, 0] },
   announce: (notice) => set({ notice, error: null }),
   setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })),
+  setTunnelPose: (p) => set((s) => ({
+    tunnelPose: {
+      move: (p as Partial<TunnelPose>).move ?? s.tunnelPose.move,
+      rotate: (p as Partial<TunnelPose>).rotate ?? s.tunnelPose.rotate,
+    },
+  })),
   setSimRunning: (simRunning) => set({ simRunning }),
   open: async () => {
     const notice = get().notice;

@@ -22,6 +22,8 @@ export function FlowPanel() {
   const playback = useFlow((s) => s.playback);
   const tunnel = useFlow((s) => s.tunnel);
   const setTunnel = useFlow((s) => s.setTunnel);
+  const tunnelPose = useFlow((s) => s.tunnelPose);
+  const setTunnelPose = useFlow((s) => s.setTunnelPose);
   const simRunning = useFlow((s) => s.simRunning);
 
   const selected = useDoc((s) => s.selected);
@@ -35,10 +37,16 @@ export function FlowPanel() {
 
   useEffect(() => {
     if (!selected) return;
+    // В assembly режим Move/Rotate — это испытательная поза трубы.
+    if (viewMode === "assembly") {
+      setMove([...tunnelPose.move]);
+      setRotate([...tunnelPose.rotate]);
+      return;
+    }
     const pl = build[selected]?.placement;
     if (pl?.move && Array.isArray(pl.move) && pl.move.length === 3) setMove([+pl.move[0] || 0, +pl.move[1] || 0, +pl.move[2] || 0]);
     if (pl?.rotate && Array.isArray(pl.rotate) && pl.rotate.length === 3) setRotate([+pl.rotate[0] || 0, +pl.rotate[1] || 0, +pl.rotate[2] || 0]);
-  }, [selected, build]);
+  }, [selected, build, viewMode, tunnelPose]);
 
   // Живой прогресс решателя: бэкенд пишет .datum/cfd/progress.json, а лёгкая
   // операция cfd_progress его читает. Опрашиваем только пока идёт расчёт.
@@ -64,7 +72,7 @@ export function FlowPanel() {
     setMsg(null);
     try {
       const pose = useUi.getState().viewMode === "assembly" ? "assembly" : "print";
-      console.info("[CFD] start", { solver, part: selected, frames, pose, tunnel });
+      console.info("[CFD] start", { solver, part: selected, frames, pose, tunnel, tunnelPose: pose === "assembly" ? tunnelPose : undefined });
       const res = await runOp<any>("cfd_sim", {
         part: selected ?? undefined,
         pose,
@@ -74,6 +82,9 @@ export function FlowPanel() {
         tunnel_width_mm: tunnel.width,
         tunnel_height_mm: tunnel.height,
         inlet_mps: tunnel.inletMps,
+        // В assembly испытание идёт на геометрии сборки + отдельная поза трубы.
+        pose_move: pose === "assembly" ? tunnelPose.move : undefined,
+        pose_rotate: pose === "assembly" ? tunnelPose.rotate : undefined,
       });
       const result = res.result ?? {};
       if (result?.error) throw new Error(String(result.error));
@@ -119,6 +130,13 @@ export function FlowPanel() {
 
   async function applyTransform() {
     if (!selected) { setMsg("Выбери деталь в сцене/списке."); return; }
+    // Assembly: это поза аэродинамического испытания, она не пишется в
+    // placement.yaml печатной раскладки и применяется к CFD на стороне сервера.
+    if (viewMode === "assembly") {
+      setTunnelPose({ move: [...move] as [number, number, number], rotate: [...rotate] as [number, number, number] });
+      setMsg("Испытательная поза трубы обновлена: она будет применена к assembly-геометрии при расчёте.");
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -141,23 +159,32 @@ export function FlowPanel() {
 
   function centerInTunnel() {
     if (!selected) { setMsg("Выбери деталь в сцене/списке."); return; }
-    if (viewMode === "assembly") {
-      setMsg("Сейчас вид «Сборка»: placement не применяется. Переключись на вид «Печать» и повтори центрирование.");
-      return;
-    }
     const bb = parts[selected]?.bbox;
     if (!Array.isArray(bb) || bb.length !== 6) { setMsg("Габарит детали ещё не готов — дождись окончания сборки."); return; }
     const cx = (bb[0] + bb[3]) / 2, cy = (bb[1] + bb[4]) / 2, cz = (bb[2] + bb[5]) / 2;
     // Tunnel box is centred on the bed (x, y) and stands on Z = 0..height.
     const target = [bed[0] / 2, bed[1] / 2, tunnel.height * 0.5];
-    const next: [number, number, number] = [
-      +(move[0] + target[0] - cx).toFixed(3),
-      +(move[1] + target[1] - cy).toFixed(3),
-      +(move[2] + target[2] - cz).toFixed(3),
-    ];
+    let next: [number, number, number];
+    if (viewMode === "assembly") {
+      // В assembly bbox — сырой (ещё без позы) центр c; поза задаётся как
+      // c + move = target, поэтому move = target − c (текущий move не учитываем).
+      next = [
+        +(target[0] - cx).toFixed(3),
+        +(target[1] - cy).toFixed(3),
+        +(target[2] - cz).toFixed(3),
+      ];
+    } else {
+      next = [
+        +(move[0] + target[0] - cx).toFixed(3),
+        +(move[1] + target[1] - cy).toFixed(3),
+        +(move[2] + target[2] - cz).toFixed(3),
+      ];
+    }
     setMove(next);
-    console.info("[CFD] center in tunnel", { part: selected, bbox: bb, target, move: next });
-    setMsg(`Сдвиг выставлен к центру туннеля (${target.map((v) => v.toFixed(1)).join(", ")} мм): ${next.join(", ")}. Нажми «Применить к детали».`);
+    console.info("[CFD] center in tunnel", { part: selected, mode: viewMode, bbox: bb, target, move: next });
+    setMsg(viewMode === "assembly"
+      ? `Испытательная поза: центр детали выставлен к центру туннеля (${target.map((v) => v.toFixed(1)).join(", ")} мм): ${next.join(", ")}. Нажми «Применить» (поза трубы).`
+      : `Сдвиг выставлен к центру туннеля (${target.map((v) => v.toFixed(1)).join(", ")} мм): ${next.join(", ")}. Нажми «Применить к детали».`);
   }
 
   return (
@@ -256,6 +283,11 @@ export function FlowPanel() {
           <strong>Положение модели</strong>
         </div>
         <div className="sub">Выбранная деталь: {selected ?? "не выбрана"}</div>
+        <div className="sub">
+          {viewMode === "assembly"
+            ? "Режим «Сборка»: Move/Rotate задают испытательную позу для аэротрубы (поворот/сдвиг поверх геометрии сборки). В placement.yaml печати это не записывается."
+            : "Режим «Печать»: Move/Rotate правят placement.yaml — раскладку детали на столе печати."}
+        </div>
         {simRunning && (
           <div className="sub" style={{ color: "var(--accent, #3d9bff)" }}>
             Идёт расчёт: вращение и перемещение детали временно заблокированы, чтобы прогон не сбил положение.

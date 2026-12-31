@@ -128,6 +128,7 @@ export function ViewportPanel() {
   const particles3d = useFlow((s) => s.particles3d);
   const volume = useFlow((s) => s.volume);
   const simRunning = useFlow((s) => s.simRunning);
+  const tunnelPose = useFlow((s) => s.tunnelPose);
   const jointPoses = useUi((s) => s.joints);
   const prevMode = useRef(viewMode);
   useEffect(() => {
@@ -243,6 +244,15 @@ export function ViewportPanel() {
         return result;
       }, setSectionProblem);
       scene.setPlaceHandler((part, move, rotate) => useDoc.getState().placePart(part, move, rotate));
+      // В assembly-режиме Move/Rotate правят не печатный placement, а отдельную
+      // испытательную позу трубы (хранится в flow-сторе и уходит в CFD).
+      scene.setPoseHandler((_part, move, rotate) => {
+        useFlow.getState().setTunnelPose({
+          move: [move[0] ?? 0, move[1] ?? 0, move[2] ?? 0],
+          rotate: [rotate[0] ?? 0, rotate[1] ?? 0, rotate[2] ?? 0],
+        });
+        return Promise.resolve(true);
+      });
       scene.setSelectHandler((name) => {
         // Щелчок по уже выделенной — снять выделение, как в списке сцены.
         const { selected: current, select } = useDoc.getState();
@@ -382,6 +392,18 @@ export function ViewportPanel() {
     }
     sceneRef.current?.setPlacements(placements);
   }, [build, ready]);
+
+  // Assembly: Move/Rotate и гизмо работают с испытательной позой трубы, а не с
+  // печатным placement. В print-режиме поза снимается — там действует placement.
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    if (viewMode === "assembly" && selected) {
+      scene.setTunnelPose(selected, tunnelPose);
+    } else {
+      scene.setTunnelPose(null, null);
+    }
+  }, [viewMode, selected, tunnelPose, parts, ready]);
 
   useEffect(() => {
     sceneRef.current?.setHidden(hidden);

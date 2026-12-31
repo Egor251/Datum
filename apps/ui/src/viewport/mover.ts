@@ -58,6 +58,14 @@ export class Mover {
   private fine = false;
   /** CFD-прогон идёт: жесты запрещены, гизмо спрятано, незавершённый жест отменён. */
   private locked = false;
+  /**
+   * Базовая поза объекта (assembly-геометрия уже поставлена в испытательную
+   * позу трубы). Жест — ДОБАВОЧНОЕ преобразование поверх неё; без этого
+   * follow() перезаписал бы позу остаточным трансформом из print-конвейера.
+   */
+  private base: THREE.Matrix4 | null = null;
+  /** Куда слать итог жеста вместо серверного part_place (поза трубы). */
+  private commitOverride: ((part: string, move: number[], rotate: number[]) => Promise<boolean>) | null = null;
 
   constructor(opts: Options) {
     this.opts = opts;
@@ -113,7 +121,19 @@ export class Mover {
 
   /** Кого двигать: выделенная деталь, её объект и положение с сервера. */
   /** Set selected part target. Cancels active drag if target changes. */
-  target(part: string | null, object: THREE.Object3D | null, placement: PlacementDTO | null): void {
+  target(
+    part: string | null,
+    object: THREE.Object3D | null,
+    placement: PlacementDTO | null,
+    extra?: {
+      /** Уже применённая к объекту базовая поза (для assembly + поза трубы). */
+      base?: THREE.Matrix4 | null;
+      /** Свой обработчик коммита (поза трубы вместо placement.yaml). */
+      commit?: ((part: string, move: number[], rotate: number[]) => Promise<boolean>) | null;
+    },
+  ): void {
+    this.base = extra?.base ?? null;
+    this.commitOverride = extra?.commit ?? null;
     const changed = part !== this.part || object !== this.object || placement !== this.placement;
     if (changed && this.drag) {
       this.drag = null;
@@ -123,9 +143,12 @@ export class Mover {
       this.gizmo.detach();
       this.opts.orbit.enabled = true;
     }
-    // Keep pending only for the same part when object is being refreshed.
-    if (this.pending && part === this.pending.part && object !== this.pending.object
-      && placement !== this.pending.placement) this.pending = null;
+    // Keep pending only for the same part when its new placement arrives
+    // (новый запечённый GLB в печатном конвейере ИЛИ новая поза трубы на том же
+    // объекте — объект меняется не всегда, поэтому сравниваем и placement).
+    if (this.pending && part === this.pending.part && placement !== this.pending.placement) {
+      this.pending = null;
+    }
     if (this.pending && part !== this.pending.part) this.pending = null;
     this.part = part;
     this.object = object;
@@ -153,8 +176,21 @@ export class Mover {
   private follow = (): void => {
     if (!this.object || !this.placement) return;
     const { position, quaternion } = visualOffset(this.placement, this.pivot.position, this.pivot.quaternion);
-    this.object.position.copy(position);
-    this.object.quaternion.copy(quaternion);
+    if (this.base) {
+      // Объект уже стоит в базовой позе B; жест задаёт остаточный трансформ T.
+      // Итог для сырой геометрии: N = T · B.
+      const residual = new THREE.Matrix4().compose(position, quaternion, new THREE.Vector3(1, 1, 1));
+      const next = residual.multiply(this.base);
+      const p = new THREE.Vector3();
+      const q = new THREE.Quaternion();
+      const s = new THREE.Vector3();
+      next.decompose(p, q, s);
+      this.object.position.copy(p);
+      this.object.quaternion.copy(q);
+    } else {
+      this.object.position.copy(position);
+      this.object.quaternion.copy(quaternion);
+    }
     this.opts.invalidate();
   };
 
@@ -252,7 +288,8 @@ export class Mover {
     }
     this.pending = { part, object: this.object, placement: before };
     this.gizmo.detach();
-    const ok = await this.opts.commit(part, after.move, after.rotate);
+    const commit = this.commitOverride ?? this.opts.commit;
+    const ok = await commit(part, after.move, after.rotate);
     if (!ok) {
       // Сервер не принял — деталь возвращается туда, где она есть в проекте.
       this.pending = null;
@@ -260,11 +297,20 @@ export class Mover {
     }
   }
 
-  /** Вернуть показанную деталь на её место в проекте. */
+  /** Вернуть показанную деталь на её место в проекте (или в базовую позу). */
   private reset(): void {
     if (this.object) {
-      this.object.position.set(0, 0, 0);
-      this.object.quaternion.identity();
+      if (this.base) {
+        const p = new THREE.Vector3();
+        const q = new THREE.Quaternion();
+        const s = new THREE.Vector3();
+        this.base.decompose(p, q, s);
+        this.object.position.copy(p);
+        this.object.quaternion.copy(q);
+      } else {
+        this.object.position.set(0, 0, 0);
+        this.object.quaternion.identity();
+      }
     }
     this.reattach();
   }

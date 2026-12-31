@@ -190,6 +190,11 @@ export class Viewport {
   private flowVolumeDomainLen = 1;
   private flowVolumeColor = new THREE.Color();
   private tunnelActive = false;
+  /** Испытательная поза трубы для assembly-геометрии (отдельна от placement). */
+  private tunnelPose: { part: string; move: number[]; rotate: number[] } | null = null;
+  /** Центр сырой (assembly) геометрии детали по её bbox из стора. */
+  private rawCentres = new Map<string, THREE.Vector3>();
+  private poseCommitFn: ((part: string, move: number[], rotate: number[]) => Promise<boolean>) | null = null;
   private flowFrames: { t: number; points: [number, number, number][] }[] | null = null;
   private flowFrameIndex = 0;
   private flowFrameTime = 0;
@@ -1117,6 +1122,17 @@ export class Viewport {
    */
   async sync(wanted: PartGeometry[]): Promise<void> {
     const byName = new Map(wanted.map((p) => [p.name, p]));
+    // Свежие центры габаритов (в assembly это сырая геометрия скрипта) — опора
+    // для испытательной позы трубы.
+    for (const p of wanted) {
+      if (Array.isArray(p.bbox) && p.bbox.length === 6 && p.bbox.every(Number.isFinite)) {
+        this.rawCentres.set(p.name, new THREE.Vector3(
+          (p.bbox[0] + p.bbox[3]) / 2,
+          (p.bbox[1] + p.bbox[4]) / 2,
+          (p.bbox[2] + p.bbox[5]) / 2,
+        ));
+      }
+    }
 
     for (const [name, loaded] of [...this.parts]) {
       if (!byName.has(name)) {
@@ -1201,6 +1217,8 @@ export class Viewport {
           // И звено, показанное открытым: пересобранная крышка не захлопывается.
           if (this.poses.has(part.name)) this.placePosed(part.name, object);
           this.partRoot.add(object);
+          // Пересобранная assembly-геометрия приходит без позы трубы — вернуть её.
+          this.applyTunnelPose(part.name, object);
           this.invalidate();
           resolve();
         },
@@ -1320,7 +1338,27 @@ export class Viewport {
       });
     }
     const loaded = name ? this.parts.get(name) : undefined;
-    this.mover.target(name, loaded?.object ?? null, name ? this.placements.get(name) ?? null : null);
+    const tp = name && this.tunnelPose && this.tunnelPose.part === name ? this.tunnelPose : null;
+    if (loaded && tp) {
+      // В assembly режим Move/Rotate правит испытательную позу трубы, а не
+      // печатный placement: синтетический DTO от сырого центра + базовая матрица.
+      const centre = this.rawCentres.get(tp.part)
+        ?? new THREE.Box3().setFromObject(loaded.object).getCenter(new THREE.Vector3());
+      const dto: PlacementDTO = {
+        centre: [centre.x, centre.y, centre.z],
+        move: [...tp.move],
+        rotate: [...tp.rotate],
+      };
+      const base = this.poseMatrix(centre, tp.move, tp.rotate);
+      this.mover.target(name, loaded.object, dto, {
+        base,
+        commit: (p, m, r) => this.poseCommitFn
+          ? this.poseCommitFn(p, m, r)
+          : Promise.resolve(false),
+      });
+    } else {
+      this.mover.target(name, loaded?.object ?? null, name ? this.placements.get(name) ?? null : null);
+    }
     if (loaded && loaded.object.visible) {
       this.outline = new THREE.BoxHelper(loaded.object, ACCENT);
       const material = this.outline.material as THREE.LineBasicMaterial;
@@ -1640,10 +1678,75 @@ export class Viewport {
     this.placeFn = fn;
   }
 
+  /** Как сохранить итог жеста как испытательную позу трубы (assembly). */
+  setPoseHandler(fn: (part: string, move: number[], rotate: number[]) => Promise<boolean>): void {
+    this.poseCommitFn = fn;
+  }
+
   /** Блокировка манипулятора на время серверного CFD-прогона. */
   setTransformLocked(locked: boolean): void {
     this.mover.setLocked(locked);
     this.invalidate();
+  }
+
+  /**
+   * Испытательная поза трубы поверх сырой assembly-геометрии. null снимает позу
+   * и возвращает объект в исходные координаты. Математика та же, что у сервера:
+   * x' = R(x−c) + c + move, то есть позиция узла = c + move − R·c, кватернион = R.
+   */
+  setTunnelPose(part: string | null, pose: { move: number[]; rotate: number[] } | null): void {
+    const prevPart = this.tunnelPose?.part ?? null;
+    if (!part || !pose) {
+      if (prevPart) {
+        const old = this.parts.get(prevPart);
+        if (old) {
+          old.object.position.set(0, 0, 0);
+          old.object.quaternion.identity();
+          this.placeExploded(prevPart, old.object);
+        }
+      }
+      this.tunnelPose = null;
+      if (this.selectedName) this.select(this.selectedName);
+      this.invalidate();
+      return;
+    }
+    this.tunnelPose = { part, move: [...pose.move], rotate: [...pose.rotate] };
+    const loaded = this.parts.get(part);
+    if (loaded) this.applyTunnelPose(part, loaded.object);
+    this.select(this.selectedName);
+    this.invalidate();
+  }
+
+  private poseMatrix(centre: THREE.Vector3, move: number[], rotate: number[]): THREE.Matrix4 {
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler((rotate[0] || 0) * Math.PI / 180, (rotate[1] || 0) * Math.PI / 180, (rotate[2] || 0) * Math.PI / 180, "ZYX"),
+    );
+    const rc = centre.clone().applyQuaternion(q);
+    const position = new THREE.Vector3(
+      centre.x + (move[0] || 0) - rc.x,
+      centre.y + (move[1] || 0) - rc.y,
+      centre.z + (move[2] || 0) - rc.z,
+    );
+    return new THREE.Matrix4().compose(position, q, new THREE.Vector3(1, 1, 1));
+  }
+
+  private applyTunnelPose(name: string, object: THREE.Object3D): void {
+    const tp = this.tunnelPose;
+    if (!tp || tp.part !== name) return;
+    let centre = this.rawCentres.get(name);
+    if (!centre) {
+      // На случай раннего вызова до sync: центр объекта в его текущей мировой
+      // коробке (объект ещё не тронут позой).
+      centre = new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3());
+      this.rawCentres.set(name, centre.clone());
+    }
+    const m = this.poseMatrix(centre, tp.move, tp.rotate);
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    m.decompose(p, q, s);
+    object.position.copy(p);
+    object.quaternion.copy(q);
   }
 
   clearMeasurements(): void {
