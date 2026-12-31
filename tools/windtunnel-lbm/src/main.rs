@@ -356,7 +356,7 @@ fn lbm3d(
         }
     };
 
-    for _step in 0..steps {
+    for step in 0..steps {
         // 1. Macroscopic quantities.
         rho.par_iter_mut()
             .zip(ux.par_iter_mut())
@@ -490,6 +490,12 @@ fn lbm3d(
                     f[base + q] = feq(q, 1.0, u, v, w);
                 }
             }
+        }
+        // Progress marker parsed by datum.tools.ops_cfd while streaming stdout.
+        if step % 25 == 0 || step + 1 == steps {
+            println!("CFD_PROGRESS {} {}", step + 1, steps);
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
         }
     }
 

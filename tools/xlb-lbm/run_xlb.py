@@ -171,7 +171,7 @@ def main() -> int:
     for step in range(int(args.steps)):
         f0, f1 = stepper(f0, f1, bc_mask, missing_mask, omega, step)
         f0, f1 = f1, f0
-        if step % 100 == 0 or step == int(args.steps) - 1:
+        if step % 25 == 0 or step == int(args.steps) - 1:
             print(f"[xlb] step {step + 1}/{args.steps} ({time.time()-t_step:.1f}s)", flush=True)
 
     rho, u = macro(f0)

@@ -18,6 +18,7 @@ export function FlowPanel() {
   const [solver, setSolver] = useState<SolverId>("lbm3d");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [prog, setProg] = useState<{ percent?: number; message?: string; phase?: string; step?: number; steps?: number } | null>(null);
   const playback = useFlow((s) => s.playback);
   const tunnel = useFlow((s) => s.tunnel);
   const setTunnel = useFlow((s) => s.setTunnel);
@@ -38,6 +39,24 @@ export function FlowPanel() {
     if (pl?.move && Array.isArray(pl.move) && pl.move.length === 3) setMove([+pl.move[0] || 0, +pl.move[1] || 0, +pl.move[2] || 0]);
     if (pl?.rotate && Array.isArray(pl.rotate) && pl.rotate.length === 3) setRotate([+pl.rotate[0] || 0, +pl.rotate[1] || 0, +pl.rotate[2] || 0]);
   }, [selected, build]);
+
+  // Живой прогресс решателя: бэкенд пишет .datum/cfd/progress.json, а лёгкая
+  // операция cfd_progress его читает. Опрашиваем только пока идёт расчёт.
+  useEffect(() => {
+    if (!simRunning) { setProg(null); return; }
+    let alive = true;
+    const tick = async () => {
+      try {
+        const r = await runOp<any>("cfd_progress", {});
+        if (alive && r?.result && !r.result.error) setProg(r.result);
+      } catch {
+        /* опрос прогресса не должен мешать расчёту */
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 700);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [simRunning]);
 
   async function run() {
     setBusy(true);
@@ -204,6 +223,31 @@ export function FlowPanel() {
           </button>
           {playback && <span className="sub">Playback загружен ({playback.frames.length} кадров)</span>}
         </div>
+        {simRunning && (
+          <div style={{ display: "grid", gap: 5 }}>
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(prog?.percent ?? 4)}
+              style={{ height: 8, borderRadius: 6, background: "var(--line, rgba(128,150,180,.25))", overflow: "hidden" }}
+            >
+              <div style={{
+                width: `${Math.max(3, Math.min(100, Number(prog?.percent) || 4))}%`,
+                height: "100%",
+                borderRadius: 6,
+                background: "linear-gradient(90deg, #2f7fe0, #5cc2ff)",
+                transition: "width .45s ease",
+              }} />
+            </div>
+            <div className="sub" style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {prog?.message || "Подготовка расчёта…"}
+              </span>
+              {typeof prog?.percent === "number" && <span style={{ flex: "none" }}>{Math.round(prog.percent)}%</span>}
+            </div>
+          </div>
+        )}
       </div>
 
       <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "grid", gap: 8 }}>

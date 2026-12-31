@@ -40,7 +40,7 @@ EMIT_POLL_S = 0.2
 #: вызванные АГЕНТОМ, служебными не считаются: его шаги видны все.
 SERVICE_OPS = frozenset({
     "window_report", "window_state", "section", "section_scene", "measure_probe",
-    "project_info",
+    "project_info", "cfd_progress",
     "params_list", "imported_list", "imported_views", "snapshot_list", "sim_list",
     "cache_stats", "fonts_list", "check_list", "trash_list"})
 

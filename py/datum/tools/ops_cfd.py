@@ -16,6 +16,26 @@ from datum.tools.ops_base import Project, _guard, open_project
 from datum.tools.registry import Arg, op
 
 
+def _cfd_progress_file(pr_root) -> Path:
+    return Path(pr_root) / ".datum" / "cfd" / "progress.json"
+
+
+def _write_cfd_progress(path: Path, data: dict[str, Any]) -> None:
+    """Атомарно обновить файл прогресса (его читает опросная операция и UI)."""
+    import json as _json
+    import os as _os
+    import time as _time
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"ts": _time.time(), **data}
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(_json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        _os.replace(tmp, path)
+    except Exception:
+        # Прогресс — не тот канал, из-за которого должен падать расчёт.
+        pass
+
+
 @op("cfd_tunnel", cli_name="cfd-tunnel", group="cfd", isolate=False,
     title="Показать картинку потока (legacy)",
     summary="Загрузить PNG из output/ как flow-изображение (legacy).")
@@ -406,6 +426,11 @@ async def cfd_sim(
             stl_name = (part or "scene").replace("/", "_").replace("\\", "_")
             stl_path = pr.root / ".datum" / "cfd" / f"cfd_{stl_name}.stl"
             stl_path.parent.mkdir(parents=True, exist_ok=True)
+            progress_path = _cfd_progress_file(pr.root)
+            _write_cfd_progress(progress_path, {
+                "phase": "mesh", "engine": solver_name, "percent": 3,
+                "message": "Подготовка геометрии и STL…",
+            })
             _atomic_bytes(stl_path, lambda tmp: tmp.write_bytes(mesh.export(file_type="stl")))
             try:
                 _verify(stl_path, float(mesh.volume) if mesh.is_volume else 0.0, len(mesh.faces))
@@ -474,21 +499,85 @@ async def cfd_sim(
                     "--particles", "900",
                     "--tau", "0.8",
                 ]
+                import json as _json, time as _time, re as _re, threading as _threading
+                total_steps = max(200, n * 15)
+                _write_cfd_progress(progress_path, {
+                    "phase": "solve", "engine": solver_name, "percent": 6,
+                    "step": 0, "steps": total_steps, "message": "Запуск решателя…",
+                })
                 try:
-                    import json as _json, time as _time
                     with Path(r"C:\Temp\datum-cfd.log").open("a", encoding="utf-8") as _f:
                         _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.exec", "engine": solver_name, "exe": engine_exe, "cmd": cmd}, ensure_ascii=False) + "\n")
                 except Exception:
                     pass
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=run_timeout)
+                # Потоковое чтение stdout: решатель печатает CFD_PROGRESS /
+                # [xlb] step, а мы транслируем это в progress.json для UI.
+                t_start = _time.time()
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, bufsize=1, encoding="utf-8", errors="replace",
+                )
+                timed_out = {"v": False}
+
+                def _kill_on_timeout():
+                    timed_out["v"] = True
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+                timer = _threading.Timer(run_timeout, _kill_on_timeout)
+                timer.daemon = True
+                timer.start()
+                out_lines: list[str] = []
+                last_pct = -1
                 try:
-                    import json as _json, time as _time
+                    for raw_line in proc.stdout:
+                        line = raw_line.rstrip("\r\n")
+                        out_lines.append(line)
+                        if len(out_lines) > 240:
+                            del out_lines[:-240]
+                        step = steps = None
+                        if line.startswith("CFD_PROGRESS"):
+                            parts_p = line.split()
+                            try:
+                                step, steps = int(parts_p[1]), int(parts_p[2])
+                            except (IndexError, ValueError):
+                                step = steps = None
+                        else:
+                            m = _re.search(r"\[xlb\]\s*step\s+(\d+)\s*/\s*(\d+)", line)
+                            if m:
+                                step, steps = int(m.group(1)), int(m.group(2))
+                        if step and steps:
+                            pct = 8 + int(80 * step / max(1, steps))
+                            if pct != last_pct or step >= steps:
+                                last_pct = pct
+                                _write_cfd_progress(progress_path, {
+                                    "phase": "solve", "engine": solver_name, "percent": pct,
+                                    "step": step, "steps": steps,
+                                    "elapsed": round(_time.time() - t_start, 1),
+                                    "message": f"Шаг {step}/{steps}",
+                                })
+                    proc.wait()
+                finally:
+                    timer.cancel()
+                rc = proc.returncode
+                stdout_tail = "\n".join(out_lines[-40:])
+                try:
                     with Path(r"C:\Temp\datum-cfd.log").open("a", encoding="utf-8") as _f:
-                        _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.exec_done", "rc": proc.returncode, "stdout_tail": (proc.stdout or "")[-600:], "stderr_tail": (proc.stderr or "")[-600:]}, ensure_ascii=False) + "\n")
+                        _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.exec_done", "rc": rc, "timed_out": timed_out["v"], "stdout_tail": stdout_tail[-1200:]}, ensure_ascii=False) + "\n")
                 except Exception:
                     pass
-                if proc.returncode != 0:
-                    raise RuntimeError((proc.stderr or proc.stdout or "lbm3d failed").strip()[:4000])
+                if timed_out["v"]:
+                    _write_cfd_progress(progress_path, {"phase": "error", "engine": solver_name, "percent": 100, "message": f"Таймаут {run_timeout} c"})
+                    raise RuntimeError(f"{solver_name}: расчёт превысил лимит {run_timeout} c и был остановлен.")
+                if rc != 0:
+                    _write_cfd_progress(progress_path, {"phase": "error", "engine": solver_name, "percent": 100, "message": "Ошибка решателя"})
+                    raise RuntimeError(stdout_tail.strip()[:4000] or f"{solver_name} failed")
+                _write_cfd_progress(progress_path, {
+                    "phase": "post", "engine": solver_name, "percent": 92,
+                    "message": "Сохранение поля и загрузка в сцену…",
+                })
                 meta = _json.loads((td / "meta.json").read_text(encoding="utf-8"))
                 # Rust знает только lattice-скорость; физическое значение приходит
                 # из UI (и используется лишь для подбора lattice-параметра).
@@ -524,6 +613,11 @@ async def cfd_sim(
                     f"давление: перед моделью={float(pp.get('front_face', 0.0)):.4f}, позади={float(pp.get('downstream', 0.0)):.4f} "
                     f"(перепад {float(pp.get('delta_front_minus_downstream', 0.0)):.4f})."
                 )
+                _write_cfd_progress(progress_path, {
+                    "phase": "done", "engine": solver_name, "percent": 100,
+                    "step": total_steps, "steps": total_steps,
+                    "message": "Готово",
+                })
                 return {
                     "ok": True,
                     "frames": len(particles),
@@ -602,6 +696,13 @@ async def cfd_sim(
                 pass
             # For explicit 3D solvers, don't hide the error behind synthetic fallback.
             if solver_name in ("lbm3d", "xlb3d"):
+                try:
+                    _write_cfd_progress(_cfd_progress_file(pr.root), {
+                        "phase": "error", "engine": solver_name, "percent": 100,
+                        "message": str(e)[:300],
+                    })
+                except Exception:
+                    pass
                 raise
             assumptions.append(f"Fallback to synthetic preview: {e}")
             record, mode, a2 = run_synthetic(); assumptions += a2
@@ -617,3 +718,25 @@ async def cfd_sim(
     # пачкой в момент завершения расчёта — это выглядело как «сброс поворота».
     import asyncio
     return await asyncio.to_thread(_guard, run)
+
+
+@op("cfd_progress", cli_name="cfd-progress", group="cfd", isolate=False,
+    title="Прогресс CFD-расчёта",
+    summary="Текущая фаза и процент выполнения последнего/идущего расчёта аэротрубы (читает файл состояния).")
+async def cfd_progress(project: Project) -> dict[str, Any]:
+    def run():
+        pr = open_project(project)
+        path = _cfd_progress_file(pr.root)
+        if not path.exists():
+            return {"ok": True, "running": False, "phase": "idle", "percent": 0}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"ok": True, "running": False, "phase": "unknown", "percent": 0}
+        phase = str(data.get("phase") or "")
+        data["ok"] = True
+        data["running"] = phase not in ("done", "error")
+        data.setdefault("percent", 0 if phase != "done" else 100)
+        return data
+
+    return _guard(run)
