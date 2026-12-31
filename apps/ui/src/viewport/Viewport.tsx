@@ -127,6 +127,7 @@ export function ViewportPanel() {
   const tunnel = useFlow((s) => s.tunnel);
   const particles3d = useFlow((s) => s.particles3d);
   const volume = useFlow((s) => s.volume);
+  const simRunning = useFlow((s) => s.simRunning);
   const jointPoses = useUi((s) => s.joints);
   const prevMode = useRef(viewMode);
   useEffect(() => {
@@ -364,6 +365,13 @@ export function ViewportPanel() {
     if (!scene) return;
     scene.setFlowParticles(windTunnelMode ? particles3d : null);
   }, [particles3d, ready, windTunnelMode]);
+
+  // На время расчёта прячем гизмо и запрещаем таскать/вращать деталь: иначе
+  // правки placement скапливаются в заблокированном сервере и применяются
+  // пачкой в конце прогона, сбивая поворот, который пользователь задал до него.
+  useEffect(() => {
+    sceneRef.current?.setTransformLocked(simRunning);
+  }, [simRunning, ready]);
 
   // Положения деталей — с сервера, из ответа сборки: от них считается жест.
   const build = useDoc((s) => s.build);

@@ -56,6 +56,8 @@ export class Mover {
   private pending: { part: string; object: THREE.Object3D | null; placement: PlacementDTO | null } | null = null;
   private drag: { plane: THREE.Plane; start: THREE.Vector3; pivot0: THREE.Vector3 } | null = null;
   private fine = false;
+  /** CFD-прогон идёт: жесты запрещены, гизмо спрятано, незавершённый жест отменён. */
+  private locked = false;
 
   constructor(opts: Options) {
     this.opts = opts;
@@ -86,6 +88,29 @@ export class Mover {
     this.reattach();
   }
 
+  /**
+   * Заблокировать правку положения (идёт долгий серверный расчёт). Отменяет
+   * активный жест и возвращает объект в запечённое в GLB положение: иначе
+   * оптимистичный оффсет жеста остался бы на модели до следующей сборки.
+   */
+  setLocked(locked: boolean): void {
+    if (this.locked === locked) return;
+    this.locked = locked;
+    if (locked) {
+      if (this.drag) {
+        this.drag = null;
+        this.opts.orbit.enabled = true;
+      }
+      if (this.gizmo.dragging) this.gizmo.detach();
+      this.gizmo.detach();
+      if (this.object) {
+        this.object.position.set(0, 0, 0);
+        this.object.quaternion.identity();
+      }
+    }
+    this.reattach();
+  }
+
   /** Кого двигать: выделенная деталь, её объект и положение с сервера. */
   /** Set selected part target. Cancels active drag if target changes. */
   target(part: string | null, object: THREE.Object3D | null, placement: PlacementDTO | null): void {
@@ -110,7 +135,7 @@ export class Mover {
 
   private reattach(): void {
     this.gizmo.detach();
-    const ready = this.mode && this.part && this.object && this.placement && this.object.visible
+    const ready = !this.locked && this.mode && this.part && this.object && this.placement && this.object.visible
       && this.pending?.part !== this.part;
     if (!ready) {
       this.opts.invalidate();
@@ -143,6 +168,7 @@ export class Mover {
   // ------------------------------------------------ тело детали по столу
   /** Нажатие по выделенной детали в режиме «Перемещение» — начало переноса. */
   pointerDown(event: PointerEvent): boolean {
+    if (this.locked) return false;
     if (this.mode !== "move" || !this.part || !this.object || !this.placement) return false;
     if (event.button !== 0 || this.overHandle || this.pending?.part === this.part) return false;
     const ray = this.opts.rayHit(event);
@@ -211,6 +237,10 @@ export class Mover {
     const part = this.part;
     const before = this.placement;
     if (!part || !before) return;
+    // TransformControls может прислать dragging-changed(false) дважды (отпускание
+    // и detach при смене цели). Второй вызов не должен слать повторный part_place
+    // от уже устаревшего before.
+    if (this.pending?.part === part) return;
     const after = placementAfter(before, this.pivot.position, this.pivot.quaternion);
     // Поворот сверяется как поворот, а не тройкой углов: один и тот же может
     // записаться по-разному (±180°).

@@ -610,4 +610,10 @@ async def cfd_sim(
         pdata = json.dumps(playback, ensure_ascii=False).encode("utf-8")
         pd = pr.cache.put_blob(pdata, "json", kind="cfd-playback", meta={"frames": n, "kind": "cfd", "mode": mode})
         return {"ok": True, "frames": n, "seconds": round(n * dt, 3), "mode": mode, "solver": solver_name, "part": part, "tunnel": tunnel, "config": str(cfg_path.relative_to(pr.root)), "playback": {"url": f"/obj/{pd}.json"}, "events": [{"t": "cfd.result", "url": f"/obj/{pd}.json", "frames": n}], "report": f"Flow playback ({mode}, solver={solver_name}): {n} кадров; config cfd/tunnel.json; playback /obj/{pd}.json"}
-    return _guard(run)
+
+    # ВАЖНО: run() содержит многоминутный subprocess.run решателя. Прямой вызов
+    # в async-функции блокировал бы цикл событий сервера: все остальные запросы
+    # окна (включая part_place от манипулятора) вставали в очередь и применялись
+    # пачкой в момент завершения расчёта — это выглядело как «сброс поворота».
+    import asyncio
+    return await asyncio.to_thread(_guard, run)

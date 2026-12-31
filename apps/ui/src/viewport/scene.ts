@@ -1640,6 +1640,12 @@ export class Viewport {
     this.placeFn = fn;
   }
 
+  /** Блокировка манипулятора на время серверного CFD-прогона. */
+  setTransformLocked(locked: boolean): void {
+    this.mover.setLocked(locked);
+    this.invalidate();
+  }
+
   clearMeasurements(): void {
     this.probeTicket += 1;
     this.caliper?.clear();

@@ -52,10 +52,13 @@ interface FlowState {
   t: number;
   playing: boolean;
   loading: boolean;
+  /** Идёт серверный расчёт CFD: на это время блокируем правки placement. */
+  simRunning: boolean;
   error: string | null;
   tunnel: TunnelConfig;
   announce: (n: FlowNotice) => void;
   setTunnel: (t: Partial<TunnelConfig>) => void;
+  setSimRunning: (v: boolean) => void;
   open: () => Promise<void>;
   loadParticles3d: (url: string) => Promise<void>;
   loadVolume: (url: string) => Promise<void>;
@@ -74,10 +77,12 @@ export const useFlow = create<FlowState>((set, get) => ({
   t: 0,
   playing: false,
   loading: false,
+  simRunning: false,
   error: null,
   tunnel: { length: 600, width: 200, height: 200, inletMps: 10 },
   announce: (notice) => set({ notice, error: null }),
   setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })),
+  setSimRunning: (simRunning) => set({ simRunning }),
   open: async () => {
     const notice = get().notice;
     if (!notice) return;

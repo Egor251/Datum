@@ -656,6 +656,14 @@ export const useDoc = create<DocState>((set, get) => ({
   },
 
   placePart: async (part, move, rotate) => {
+    // На время CFD-прогона манипулятор и панель не должны слать placement:
+    // серверный расчёт долгий, а его запросы блокируют цикл событий, и правки
+    // пользователя скапливаются и применяются пачкой в конце — так поворот
+    // модели «сбрасывался» прямо в момент готовности поля.
+    if (useFlow.getState().simRunning) {
+      get().setProblem("build", "Дождитесь окончания CFD-расчёта: положение детали нельзя менять во время прогона.");
+      return false;
+    }
     const before = get().build[part]?.placement;
     get().setProblem("build", null);
     try {
@@ -727,6 +735,10 @@ export const useDoc = create<DocState>((set, get) => ({
   },
 
   undo: async () => {
+    if (useFlow.getState().simRunning) {
+      get().setProblem("build", "Нельзя отменять изменение положения во время CFD-расчёта.");
+      return null;
+    }
     const entry = get().history.at(-1);
     if (!entry) return null;
     // Запись вынимается сразу — иначе быстрый двойной Ctrl+Z применил бы её

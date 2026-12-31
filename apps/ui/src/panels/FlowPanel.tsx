@@ -23,6 +23,7 @@ export function FlowPanel() {
   const announce = useFlow((s) => s.announce);
   const tunnel = useFlow((s) => s.tunnel);
   const setTunnel = useFlow((s) => s.setTunnel);
+  const simRunning = useFlow((s) => s.simRunning);
 
   const selected = useDoc((s) => s.selected);
   const parts = useDoc((s) => s.parts);
@@ -48,6 +49,7 @@ export function FlowPanel() {
       return;
     }
     setBusy(true);
+    useFlow.getState().setSimRunning(true);
     setMsg(null);
     try {
       const pose = useUi.getState().viewMode === "assembly" ? "assembly" : "print";
@@ -103,6 +105,10 @@ export function FlowPanel() {
       setMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+      // Снимаем блокировку placement только после полного завершения, включая
+      // загрузку поля: иначе жест в конце расчёта попадёт в тот же пакет и
+      // перезапишет поворот.
+      useFlow.getState().setSimRunning(false);
     }
   }
 
@@ -218,6 +224,11 @@ export function FlowPanel() {
           <strong>Положение модели</strong>
         </div>
         <div className="sub">Выбранная деталь: {selected ?? "не выбрана"}</div>
+        {simRunning && (
+          <div className="sub" style={{ color: "var(--accent, #3d9bff)" }}>
+            Идёт расчёт: вращение и перемещение детали временно заблокированы, чтобы прогон не сбил положение.
+          </div>
+        )}
         <div style={{ display: "grid", gap: 6 }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <span style={{ width: 110 }}>Сдвиг X/Y/Z</span>
