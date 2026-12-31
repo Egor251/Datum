@@ -123,12 +123,21 @@ export function ViewportPanel() {
   const spread = useUi((s) => s.spread);
   const viewMode = useUi((s) => s.viewMode);
   const windTunnelMode = useUi((s) => s.windTunnelMode);
+  const snapToBed = useUi((s) => s.snapToBed);
   const tunnel = useFlow((s) => s.tunnel);
+  const particles3d = useFlow((s) => s.particles3d);
+  const volume = useFlow((s) => s.volume);
   const jointPoses = useUi((s) => s.joints);
   const prevMode = useRef(viewMode);
   useEffect(() => {
     if (prevMode.current === viewMode) return;
     prevMode.current = viewMode;
+    try {
+      const proj = useDoc.getState().project;
+      if (proj) localStorage.setItem(`datum.viewMode.${proj}`, viewMode);
+    } catch {}
+    sceneRef.current?.setTool("none");
+    useUi.getState().setTool("none");
     void useDoc.getState().rebuild();
   }, [viewMode]);
 
@@ -322,8 +331,39 @@ export function ViewportPanel() {
   }, [selected]);
 
   useEffect(() => {
-    sceneRef.current?.setTunnel(windTunnelMode ? { length: tunnel.length, width: tunnel.width, height: tunnel.height } : null);
-  }, [windTunnelMode, tunnel.length, tunnel.width, tunnel.height, ready]);
+    const scene = sceneRef.current;
+    if (!scene) return;
+    // Выключение режима аэротрубы гасит и объёмное поле (оно остаётся в сторе
+    // и восстановится при повторном включении).
+    scene.setFlowVolume(windTunnelMode ? volume : null);
+  }, [volume, ready, windTunnelMode]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    // Если поле уже загружено, рамка строится по его реальной сетке (origin +
+    // nx*dx…), а не по форме: из-за округления сетки и правок формы рамка иначе
+    // расходилась бы с объёмом потока.
+    const tunnelBox = volume
+      ? {
+          length: volume.nx * volume.dx,
+          width: volume.ny * volume.dx,
+          height: volume.nz * volume.dx,
+          origin: volume.origin,
+        }
+      : { length: tunnel.length, width: tunnel.width, height: tunnel.height };
+    scene.setTunnel(windTunnelMode ? tunnelBox : null);
+    scene.setFlowField({
+      enabled: windTunnelMode,
+      tunnel: { length: tunnel.length, width: tunnel.width, height: tunnel.height, inletMps: tunnel.inletMps },
+    });
+  }, [windTunnelMode, tunnel.length, tunnel.width, tunnel.height, tunnel.inletMps, ready, selected, volume]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    scene.setFlowParticles(windTunnelMode ? particles3d : null);
+  }, [particles3d, ready, windTunnelMode]);
 
   // Положения деталей — с сервера, из ответа сборки: от них считается жест.
   const build = useDoc((s) => s.build);
@@ -489,27 +529,33 @@ export function ViewportPanel() {
 
       {/* --------------------------------------------------------- замеры */}
       <div className="vp-bar vp-tools viewport-tools" role="toolbar" aria-label="Инструменты замера">
-        {TOOLS.map(({ key, label, hint, key2, Icon }) => (
+                  {TOOLS.map(({ key, label, hint, key2, Icon }) => {
+            const assemblyLock = viewMode === "assembly" && (key === "move" || key === "rotate");
+            const isDisabled = displaced ? key !== "none" : (EDITS.includes(key) && !selected) || assemblyLock;
+            const title = assemblyLock
+              ? `${label} — доступно в режиме «Печать» (в «Сборке» исходные координаты)`
+              : displaced && key !== "none"
+                ? `${offHint} Сначала верните раскладку`
+                : EDITS.includes(key) && !selected
+                  ? `${label} — сначала выберите деталь (${key2})`
+                  : `${label} — ${hint} (${key2})`;
+            return (
           <Fragment key={key}>
-            {/* Замеры — отдельно от правки положения: первые ничего не меняют. */}
             {key === "move" && <span className="vp-sep-h" />}
             <button
               className="icon-button tool-button"
               data-tool={key}
-              title={displaced && key !== "none"
-                ? `${offHint} замеры и перенос выключены`
-                : EDITS.includes(key) && !selected
-                  ? `${label} — сначала выделите деталь (${key2})`
-                  : `${label} — ${hint} (${key2})`}
+              title={title}
               aria-label={label}
               aria-pressed={tool === key}
-              disabled={displaced && key !== "none"}
-              onClick={() => setTool(key)}
+              disabled={isDisabled}
+              onClick={() => !isDisabled && setTool(key)}
             >
-              <Icon size={18} />
+              <Icon size={16} />
             </button>
           </Fragment>
-        ))}
+            );
+          })}
         {readout && (
           <>
             <span className="vp-sep-h" />
@@ -619,6 +665,17 @@ export function ViewportPanel() {
             onClick={() => setViewMode("print")}
             title="Печать: раскладка деталей на столе (placement.yaml)"
           >Печать</button>
+
+          {viewMode === "print" && (
+            <button
+              className={`chip-button ${snapToBed ? "live" : ""}`}
+              aria-pressed={snapToBed}
+              title="Не давать детали уходить ниже стола (Z < 0)"
+              onClick={() => useUi.getState().setSnapToBed(!snapToBed)}
+            >
+              Z ≥ 0
+            </button>
+          )}
         </div>
 
         <span className="vp-sep" />

@@ -6,6 +6,62 @@ type Msg = { id: string; role: "user" | "assistant" | "system"; text: string };
 
 function uid() { return Math.random().toString(36).slice(2); }
 
+function formatToolDetail(name: string, input?: string): string {
+  if (!input) return "";
+  let obj: any = undefined;
+  try { obj = JSON.parse(input); } catch { /* plain string */ }
+  const pick = (...keys: string[]) => {
+    if (!obj || typeof obj !== "object") return undefined;
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return undefined;
+  };
+  const oneLine = (s: string, max = 140) => {
+    const flat = s.replace(/\s+/g, " ").trim();
+    return flat.length > max ? flat.slice(0, max) + "…" : flat;
+  };
+
+  if (name === "execute" || name === "shell" || name === "bash") {
+    const cmd = pick("command", "code", "cmd");
+    if (cmd) return oneLine(cmd, 160);
+  }
+  if (name === "read" || name === "write" || name === "edit") {
+    const p = pick("filePath", "path", "file");
+    if (p) return oneLine(p, 160);
+  }
+  if (name === "grep") {
+    const pat = pick("pattern", "query");
+    const p = pick("path");
+    if (pat && p) return `${oneLine(pat, 60)} in ${oneLine(p, 90)}`;
+    if (pat) return oneLine(pat, 140);
+  }
+  if (name === "glob") {
+    const pat = pick("pattern", "path");
+    if (pat) return oneLine(pat, 140);
+  }
+  if (name === "websearch" || name === "webfetch") {
+    const q = pick("query", "url");
+    if (q) return oneLine(q, 160);
+  }
+  if (obj && typeof obj === "object") {
+    const keys = Object.keys(obj);
+    if (keys.length === 0) return "";
+    // show a compact key=value summary for small inputs
+    const parts: string[] = [];
+    for (const k of keys.slice(0, 3)) {
+      const v = obj[k];
+      if (typeof v === "string") parts.push(`${k}: ${oneLine(v, 60)}`);
+      else if (typeof v === "number" || typeof v === "boolean") parts.push(`${k}: ${v}`);
+      else if (Array.isArray(v)) parts.push(`${k}: [${v.length}]`);
+      else if (v && typeof v === "object") parts.push(`${k}: {...}`);
+    }
+    return parts.join(", ");
+  }
+  return oneLine(input, 160);
+}
+
 const MODEL_KEY = "datum.oc.model";
 const AGENT_KEY = "datum.oc.agent";
 
@@ -28,33 +84,24 @@ export function OpenCodeChatPanel({
   const listRef = useRef<HTMLDivElement>(null);
   const currentId = useRef<string | null>(null);
   const queuedRef = useRef<string | null>(null);
-  const modelRef = useRef(model);
-  const agentModeRef = useRef(agentMode);
   const sessionRef = useRef<string | null>(null);
 
-  useEffect(() => { modelRef.current = model; localStorage.setItem(MODEL_KEY, model); }, [model]);
-  useEffect(() => { agentModeRef.current = agentMode; localStorage.setItem(AGENT_KEY, agentMode); }, [agentMode]);
-  useEffect(() => { queuedRef.current = queued; }, [queued]);
+  useEffect(() => { localStorage.setItem(MODEL_KEY, model); }, [model]);
+  useEffect(() => { localStorage.setItem(AGENT_KEY, agentMode); }, [agentMode]);
 
   useEffect(() => {
-    void agent.ocModels().then((r) => {
-      if (r.ok) {
-        setModels(r.models);
-        setModel((cur) => {
-          if (cur) return cur;
-          const pick = r.models.find((m) => m.includes("iceman")) || r.models[0] || "";
-          return pick;
-        });
-      }
-    }).catch(() => undefined);
+    void (agent as any).ocModels().then((r: any) => {
+      if (!r?.ok) return;
+      setModels(r.models ?? []);
+      setModel((prev) => prev || r.models?.[0] || "");
+    });
   }, [agent]);
 
   const sendPrompt = async (text: string) => {
     setError(null);
-    setMessages((prev) => [...prev, { id: uid(), role: "user", text }]);
     setBusy(true);
     setStatus("Запуск...");
-    const res = await agent.ocSend(text, { model: modelRef.current || undefined, agent: agentModeRef.current || undefined });
+    const res = await (agent as any).ocSend(text, { model: model || undefined, agent: agentMode || undefined });
     if (!res.ok) {
       setBusy(false);
       setStatus(null);
@@ -81,9 +128,9 @@ export function OpenCodeChatPanel({
           return [...prev, { id: nid, role: "assistant", text: ev.text }];
         });
       } else if (ev.type === "tool") {
-        const detail = ev.input ? ` ${ev.input}` : "";
-        const label = `[??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}]${detail}`;
-        setStatus(`??????????: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
+        const detail = formatToolDetail(ev.name, ev.input);
+        const label = `• ${ev.name}${ev.status ? ` (${ev.status})` : ""}${detail ? ` — ${detail}` : ""}`;
+        setStatus(`Инструмент: ${ev.name}${ev.status ? ` (${ev.status})` : ""}`);
         setMessages((prev) => {
           const id = currentId.current;
           if (id) {
@@ -91,7 +138,8 @@ export function OpenCodeChatPanel({
             if (idx >= 0) {
               const next = prev.slice();
               const cur = next[idx].text;
-              if (!cur.includes(`[??????????: ${ev.name}`) || ev.status === "completed" || ev.status === "error") {
+              // Avoid spamming duplicate "running" lines for the same tool; always show completed/error.
+              if (!cur.includes(`• ${ev.name} (`) || ev.status === "completed" || ev.status === "error") {
                 next[idx] = { ...next[idx], text: (cur ? cur + "\n" : "") + label + "\n" };
               }
               return next;
@@ -169,7 +217,7 @@ export function OpenCodeChatPanel({
       setQueued(text);
       queuedRef.current = text;
       setDraft("");
-      setStatus("Сообщение в очереди (отправится после ответа).");
+      setStatus("Сообщение поставлено в очередь (отправится после ответа).");
       return;
     }
     setDraft("");
@@ -222,10 +270,10 @@ export function OpenCodeChatPanel({
           value={agentMode}
           onChange={(e) => setAgentMode(e.target.value)}
           placeholder="agent (опц.)"
-          title="Агент/режим OpenCode (например build/plan), можно пустым"
+          title="Агент/режим OpenCode (например build/plan), можно оставить пустым"
           style={{ width: 110, background: "var(--panel-2, #141b24)", color: "var(--text, #d5dde8)", border: "1px solid var(--line, #223)", borderRadius: 6, padding: "4px 6px", fontSize: 12 }}
         />
-        <span style={{ color: "var(--muted, #889)", flex: 1, minWidth: 80 }}>{status ?? (busy ? "Работает..." : "Готов")}</span>
+        <span style={{ color: "var(--muted, #889)", flex: 1, minWidth: 80 }}>{status ?? (busy ? "Работает..." : "Готово")}</span>
         <button className="ghost" onClick={() => void reset()} disabled={busy} title="Новый чат" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <Trash2 size={13} /> Новый чат
         </button>
@@ -269,7 +317,7 @@ export function OpenCodeChatPanel({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={busy ? "Напишите сообщение — оно уйдёт в очередь..." : "Сообщение OpenCode... (Enter — отправить, Shift+Enter — новая строка)"}
+          placeholder={busy ? "Напишите сообщение — оно встанет в очередь..." : "Сообщение OpenCode... (Enter — отправить, Shift+Enter — новая строка)"}
           rows={2}
           style={{
             flex: 1,

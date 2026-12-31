@@ -87,10 +87,21 @@ export class Mover {
   }
 
   /** Кого двигать: выделенная деталь, её объект и положение с сервера. */
+  /** Set selected part target. Cancels active drag if target changes. */
   target(part: string | null, object: THREE.Object3D | null, placement: PlacementDTO | null): void {
-    // Пришли новая геометрия этой детали и её новое положение — сервер принял.
+    const changed = part !== this.part || object !== this.object || placement !== this.placement;
+    if (changed && this.drag) {
+      this.drag = null;
+      this.opts.orbit.enabled = true;
+    }
+    if (changed && this.gizmo.dragging) {
+      this.gizmo.detach();
+      this.opts.orbit.enabled = true;
+    }
+    // Keep pending only for the same part when object is being refreshed.
     if (this.pending && part === this.pending.part && object !== this.pending.object
       && placement !== this.pending.placement) this.pending = null;
+    if (this.pending && part !== this.pending.part) this.pending = null;
     this.part = part;
     this.object = object;
     this.placement = placement;

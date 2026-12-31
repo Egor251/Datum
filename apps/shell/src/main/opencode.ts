@@ -172,7 +172,10 @@ export class OpenCodeChat {
       if (opts.agent) { args.push("--agent", opts.agent); }
       // Inject Datum project context so the agent prefers Datum MCP by default.
       const finalPrompt =
-        `[Контекст Datum: текущий проект ${endpoint.project}. Для задач по моделям/деталям/печати в этом проекте используй MCP сервер \`datum\` (его инструменты). Сторонние CAD MCP в этом запуске Datum отключены по умолчанию, чтобы не путать рабочий процесс; web search (serper) доступен. Если пользователю нужно посмотреть/перенести что-то из FreeCAD/KiCad, сначала уточни.]\n\n${prompt}`;
+        `[Контекст Datum: текущий проект ${endpoint.project}.
+Используй MCP сервер datum для задач проекта (детали/параметры/сборка/проверки/экспорт). Не используй FreeCAD/KiCad/другие CAD MCP в этом проекте, если пользователь явно не попросил.
+Для простой детали: при необходимости project_brief/params_list, затем создай/обнови parts/<name>.py и добавь параметры через param_set, затем вызови part_build. Не делай лишних shell/python-разведок, если хватает MCP инструментов Datum.
+После создания/изменения детали обязательно вызови part_build для этой детали и кратко сообщи результат.]` + "\n\n" + prompt;
       args.push(finalPrompt);
 
       const proc = spawn(command, args, {

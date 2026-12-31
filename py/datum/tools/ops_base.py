@@ -16,17 +16,49 @@ from datum.tools.registry import Arg, op
 
 __all__ = ["open_project", "clear_project_cache"]
 
-_PROJECTS: dict[str, Any] = {}
+_PROJECTS: dict[str, tuple[float, Any]] = {}
+
+
+def _project_stamp(root: Path) -> float:
+    """Cheap mtime stamp for project files that affect parsing/build."""
+    stamp = 0.0
+    for rel in ("datum.toml", "params/base.yaml", "placement.yaml", "assembly.yaml"):
+        pth = root / rel
+        if pth.exists():
+            try:
+                st = pth.stat()
+                stamp = max(stamp, st.st_mtime_ns / 1e9)
+            except OSError:
+                pass
+    for sub in ("parts", "checks"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        try:
+            for pth in d.rglob("*"):
+                if pth.is_file():
+                    try:
+                        stamp = max(stamp, pth.stat().st_mtime_ns / 1e9)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return stamp
 
 
 def open_project(path: str):
-    """Открыть проект (с кешем в пределах процесса)."""
+    """Open project with a small mtime-based cache (auto-reloads after file edits)."""
     from datum.doc.project import Project
 
     key = str(Path(path).resolve())
-    if key not in _PROJECTS:
-        _PROJECTS[key] = Project.open(key)
-    return _PROJECTS[key]
+    root = Path(key)
+    stamp = _project_stamp(root)
+    cached = _PROJECTS.get(key)
+    if cached is None or cached[0] != stamp:
+        pr = Project.open(key)
+        _PROJECTS[key] = (_project_stamp(root), pr)
+        return pr
+    return cached[1]
 
 
 def clear_project_cache() -> None:

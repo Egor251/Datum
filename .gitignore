@@ -30,3 +30,10 @@ __tracked_surface.stl
 # Резервные копии.
 *.bak
 *.bak-*
+
+# Local runtime state (projects, caches, window layout, recent list).
+.local/
+.config/
+
+# Rust solver build artifacts (tools/windtunnel-lbm).
+target/

@@ -170,6 +170,29 @@ export class Viewport {
   private sectionAt = 0;
   private caps = new THREE.Group();
   private tunnel = new THREE.Group();
+  private flow = new THREE.Group();
+  private flowPoints: THREE.Points | null = null;
+  private flowVel: Float32Array | null = null;
+  private flowBounds: { min: THREE.Vector3; max: THREE.Vector3 } | null = null;
+  private flowObstacle: THREE.Box3 | null = null;
+  private flowObstacleObj: THREE.Object3D | null = null;
+  private flowActive = false;
+  private flowVolume: THREE.LineSegments | null = null;
+  private flowPuffs: THREE.Points | null = null;
+  private flowPuffMat: THREE.ShaderMaterial | null = null;
+  private flowStreams: { pts: Float32Array; speed: Float32Array; len: number; step: number; offset: number }[] | null = null;
+  private flowPuffOffsets: Float32Array | null = null;
+  private flowPuffSizes: Float32Array | null = null;
+  private flowPuffCount = 6;
+  private flowVolumeStep = 1;
+  private flowVolumeTime = 0;
+  private flowVolumeTail = 0;
+  private flowVolumeDomainLen = 1;
+  private flowVolumeColor = new THREE.Color();
+  private tunnelActive = false;
+  private flowFrames: { t: number; points: [number, number, number][] }[] | null = null;
+  private flowFrameIndex = 0;
+  private flowFrameTime = 0;
   private capTimer = 0;
   private capToken = 0;
   private capBusy = false;
@@ -275,7 +298,7 @@ export class Viewport {
     this.renderer.localClippingEnabled = true;
 
     this.plate = buildPlate(bed);
-    this.scene.add(this.plate.group, this.partRoot, this.ghostRoot, this.simRoot, this.marks, this.caps, this.tunnel);
+    this.scene.add(this.plate.group, this.partRoot, this.ghostRoot, this.simRoot, this.marks, this.caps, this.tunnel, this.flow);
     // Окружение — процедурная «комната» three: файла в бандле ей не нужно, а
     // блики и мягкие переходы на гранях читаются как объём даже при плоской
     // заливке.
@@ -494,20 +517,570 @@ export class Viewport {
   }
 
   /** ????????/?????? ????? ????????? (??????? wireframe-???????). */
-  setTunnel(size: { length: number; width: number; height: number } | null): void {
+
+
+  setFlowVolume(field: { nx:number; ny:number; nz:number; dx:number; origin:[number,number,number]; u:number[]; v:number[]; w:number[]; solid:number[]; p?:number[] } | null): void {
+    this.disposeFlowVolume();
+    this.flowVolumeTime = 0;
+    // A real volumetric result replaces the synthetic preview particles.
+    if (!(this.flowFrames && this.flowFrames.length) && this.flowPoints) {
+      this.flow.remove(this.flowPoints);
+      this.flowPoints.geometry.dispose();
+      (this.flowPoints.material as THREE.Material).dispose();
+      this.flowPoints = null;
+      this.flowVel = null;
+    }
+    if (!field) {
+      if (!this.flowPoints && !(this.flowFrames && this.flowFrames.length)) this.flowActive = false;
+      this.invalidate();
+      return;
+    }
+    const { nx, ny, nz, dx, origin, u, v, w, solid } = field;
+    const at = (i: number, j: number, k: number) => (k * ny + j) * nx + i;
+    let maxS = 1e-6;
+    for (let s = 0; s < nx * ny * nz; s++) {
+      if (solid[s]) continue;
+      const sp = Math.hypot(u[s] || 0, v[s] || 0, w[s] || 0);
+      if (sp > maxS) maxS = sp;
+    }
+    // Region of interest: the actual solid voxel footprint, a margin upstream
+    // and lateral room to see the flow bend around the shape, plus a long wake
+    // downstream. A third of the streamline seeds go here, the rest fill the
+    // whole tunnel, so the flow around the model is dense without saturating.
+    let sMinI = nx, sMinJ = ny, sMinK = nz, sMaxI = -1, sMaxJ = -1, sMaxK = -1;
+    for (let k = 0; k < nz; k++) {
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          if (!solid[at(i, j, k)]) continue;
+          if (i < sMinI) sMinI = i; if (i > sMaxI) sMaxI = i;
+          if (j < sMinJ) sMinJ = j; if (j > sMaxJ) sMaxJ = j;
+          if (k < sMinK) sMinK = k; if (k > sMaxK) sMaxK = k;
+        }
+      }
+    }
+    const hasSolid = sMaxI >= 0;
+    const roiI0 = hasSolid ? Math.max(0, sMinI - Math.max(4, Math.round(nx * 0.03))) : 0;
+    const roiI1 = hasSolid ? Math.min(nx - 1, sMaxI + Math.max(8, Math.round(nx * 0.2))) : nx - 1;
+    const roiJ0 = hasSolid ? Math.max(0, sMinJ - 5) : 0;
+    const roiJ1 = hasSolid ? Math.min(ny - 1, sMaxJ + 5) : ny - 1;
+    const roiK0 = hasSolid ? Math.max(0, sMinK - 5) : 0;
+    const roiK1 = hasSolid ? Math.min(nz - 1, sMaxK + 5) : nz - 1;
+    // Fluid-only trilinear velocity sample in world mm. Solid corners are
+    // dropped and the remaining weights renormalised: interpolating with
+    // zero-velocity solid cells would collapse the flow a full cell away from
+    // the wall, making streamlines stop on an invisible box around the model.
+    // The integrator below stops on the real voxel surface instead.
+    const sample = (x: number, y: number, z: number): [number, number, number, number] => {
+      const fx = (x - origin[0]) / dx - 0.5;
+      const fy = (y - origin[1]) / dx - 0.5;
+      const fz = (z - origin[2]) / dx - 0.5;
+      if (fx < 0 || fy < 0 || fz < 0 || fx > nx - 1 || fy > ny - 1 || fz > nz - 1) return [0, 0, 0, 0];
+      const i0 = Math.floor(fx), j0 = Math.floor(fy), k0 = Math.floor(fz);
+      const i1 = Math.min(nx - 1, i0 + 1), j1 = Math.min(ny - 1, j0 + 1), k1 = Math.min(nz - 1, k0 + 1);
+      const tx = fx - i0, ty = fy - j0, tz = fz - k0;
+      const wx0 = 1 - tx, wy0 = 1 - ty, wz0 = 1 - tz;
+      let wsum = 0, vx = 0, vy = 0, vz = 0;
+      const take = (c: number, wt: number) => {
+        if (wt <= 1e-6 || solid[c]) return;
+        wsum += wt;
+        vx += (u[c] || 0) * wt;
+        vy += (v[c] || 0) * wt;
+        vz += (w[c] || 0) * wt;
+      };
+      const c000 = at(i0, j0, k0), c100 = at(i1, j0, k0), c010 = at(i0, j1, k0), c110 = at(i1, j1, k0);
+      const c001 = at(i0, j0, k1), c101 = at(i1, j0, k1), c011 = at(i0, j1, k1), c111 = at(i1, j1, k1);
+      take(c000, wx0 * wy0 * wz0); take(c100, tx * wy0 * wz0);
+      take(c010, wx0 * ty * wz0); take(c110, tx * ty * wz0);
+      take(c001, wx0 * wy0 * tz); take(c101, tx * wy0 * tz);
+      take(c011, wx0 * ty * tz); take(c111, tx * ty * tz);
+      if (wsum < 1e-4) return [0, 0, 0, 0];
+      vx /= wsum; vy /= wsum; vz /= wsum;
+      return [vx, vy, vz, Math.hypot(vx, vy, vz)];
+    };
+    const bmin = origin;
+    const bmax: [number, number, number] = [origin[0] + nx * dx, origin[1] + ny * dx, origin[2] + nz * dx];
+    const ds = dx * 0.8;
+    const maxSteps = Math.max(8, Math.ceil((nx * 1.1) / 0.8));
+    const tail = Math.max(dx * 12, nx * dx * 0.22);
+    const target = 1100;
+    const POFF = 6;
+    let seed = 0x9e3779b9;
+    const rnd = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const streams: { pts: Float32Array; speed: Float32Array; len: number; step: number; offset: number }[] = [];
+    const puffOffsets: number[] = [];
+    const puffSizes: number[] = [];
+    let attempts = 0;
+    while (streams.length < target && attempts < target * 8) {
+      attempts++;
+      // 35% of seeds cover the model + wake ROI, the rest fill the whole tunnel
+      // uniformly: short downstream streamlines still fill the wake behind it.
+      let sx: number, sy: number, sz: number, ci: number, cj: number, ck: number;
+      if (hasSolid && rnd() < 0.35) {
+        ci = roiI0 + Math.floor(rnd() * (roiI1 - roiI0 + 1));
+        cj = roiJ0 + Math.floor(rnd() * (roiJ1 - roiJ0 + 1));
+        ck = roiK0 + Math.floor(rnd() * (roiK1 - roiK0 + 1));
+        if (ci >= nx || cj >= ny || ck >= nz || solid[at(ci, cj, ck)]) continue;
+        sx = bmin[0] + (ci + 0.1 + rnd() * 0.8) * dx;
+        sy = bmin[1] + (cj + 0.1 + rnd() * 0.8) * dx;
+        sz = bmin[2] + (ck + 0.1 + rnd() * 0.8) * dx;
+      } else {
+        sx = bmin[0] + (0.01 + rnd() * 0.98) * (bmax[0] - bmin[0]);
+        sy = bmin[1] + (0.04 + rnd() * 0.92) * (bmax[1] - bmin[1]);
+        sz = bmin[2] + (0.04 + rnd() * 0.92) * (bmax[2] - bmin[2]);
+        ci = Math.floor((sx - origin[0]) / dx); cj = Math.floor((sy - origin[1]) / dx); ck = Math.floor((sz - origin[2]) / dx);
+        if (ci < 0 || cj < 0 || ck < 0 || ci >= nx || cj >= ny || ck >= nz || solid[at(ci, cj, ck)]) continue;
+      }
+      const first = sample(sx, sy, sz);
+      if (first[3] < maxS * 0.02) continue;
+      const pts: number[] = [];
+      const sps: number[] = [];
+      let px = sx, py = sy, pz = sz;
+      for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
+        const smp = sample(px, py, pz);
+        const sp = smp[3];
+        if (sp < maxS * 0.012) break;
+        pts.push(px, py, pz);
+        sps.push(Math.min(1, sp / maxS));
+        // Advance, halving the step up to the wall so the line ends on the
+        // actual model surface rather than a cell away from it.
+        let move = ds;
+        let moved = false;
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const qx = px + (smp[0] / sp) * move;
+          const qy = py + (smp[1] / sp) * move;
+          const qz = pz + (smp[2] / sp) * move;
+          const ni = Math.floor((qx - origin[0]) / dx), nj = Math.floor((qy - origin[1]) / dx), nk = Math.floor((qz - origin[2]) / dx);
+          if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz || solid[at(ni, nj, nk)]) {
+            move *= 0.5;
+            continue;
+          }
+          px = qx; py = qy; pz = qz;
+          moved = true;
+          break;
+        }
+        if (!moved) break;
+      }
+      if (pts.length < 3 * 3) continue;
+      const n = pts.length / 3;
+      const len = (n - 1) * ds;
+      streams.push({
+        pts: new Float32Array(pts),
+        speed: new Float32Array(sps),
+        len,
+        step: ds,
+        offset: rnd() * ds * 60,
+      });
+      const span = len + tail;
+      for (let q = 0; q < POFF; q++) {
+        puffOffsets.push(rnd() * span);
+        puffSizes.push(0.75 + rnd() * 0.7);
+      }
+    }
+    if (!streams.length) { this.invalidate(); return; }
+    this.flowStreams = streams;
+    this.flowVolumeTail = tail;
+    this.flowVolumeDomainLen = nx * dx;
+    this.flowVolumeStep = ds;
+    this.flowPuffCount = POFF;
+    this.flowPuffOffsets = new Float32Array(puffOffsets);
+    this.flowPuffSizes = new Float32Array(puffSizes);
+    // 1. Thin luminous core lines show exact trajectories and direction.
+    const K = 8;
+    const verts = streams.length * K * 2;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+    geom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.38, depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.flowVolume = new THREE.LineSegments(geom, mat);
+    this.flowVolume.frustumCulled = false;
+    this.flowVolume.renderOrder = 4;
+    this.flow.add(this.flowVolume);
+    // 2. Soft additive sprites travelling along the same streamlines give the
+    // flow real volume (a mist of coloured packets) instead of just 1px lines.
+    const nPuff = streams.length * POFF;
+    const pgeom = new THREE.BufferGeometry();
+    pgeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(nPuff * 3), 3));
+    pgeom.setAttribute("aColor", new THREE.BufferAttribute(new Float32Array(nPuff * 3), 3));
+    pgeom.setAttribute("aSize", new THREE.BufferAttribute(new Float32Array(nPuff), 1));
+    const pmat = new THREE.ShaderMaterial({
+      uniforms: { uProj: { value: 900 } },
+      vertexShader: `
+        uniform float uProj;
+        attribute vec3 aColor;
+        attribute float aSize;
+        varying vec3 vColor;
+        void main() {
+          vColor = aColor;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * (uProj / max(1.0, -mv.z)), 1.5, 72.0);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec3 vColor;
+        void main() {
+          vec2 q = gl_PointCoord - vec2(0.5);
+          float r = length(q);
+          if (r > 0.5) discard;
+          float a = smoothstep(0.5, 0.0, r);
+          a *= a;
+          gl_FragColor = vec4(vColor, a);
+        }`,
+      transparent: true, depthWrite: false, depthTest: true,
+      blending: THREE.AdditiveBlending,
+    });
+    this.flowPuffMat = pmat;
+    this.flowPuffs = new THREE.Points(pgeom, pmat);
+    this.flowPuffs.frustumCulled = false;
+    this.flowPuffs.renderOrder = 5;
+    this.flow.add(this.flowPuffs);
+    this.flowActive = true;
+    this.updateFlowVolume();
+    this.invalidate();
+  }
+
+  private disposeFlowVolume(): void {
+    if (this.flowPuffs) {
+      this.flow.remove(this.flowPuffs);
+      this.flowPuffs.geometry.dispose();
+      (this.flowPuffs.material as THREE.Material).dispose();
+      this.flowPuffs = null;
+    }
+    this.flowPuffMat = null;
+    if (this.flowVolume) {
+      this.flow.remove(this.flowVolume);
+      this.flowVolume.geometry.dispose();
+      (this.flowVolume.material as THREE.Material).dispose();
+      this.flowVolume = null;
+    }
+    this.flowStreams = null;
+    this.flowPuffOffsets = null;
+    this.flowPuffSizes = null;
+  }
+
+  private updateFlowVolume(): void {
+    const streams = this.flowStreams;
+    const line = this.flowVolume;
+    if (!streams || !line || !streams.length) return;
+    const K = 8;
+    const POFF = this.flowPuffCount;
+    const posAttr = line.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const colAttr = line.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const pos = posAttr.array as Float32Array;
+    const col = colAttr.array as Float32Array;
+    const puffs = this.flowPuffs;
+    const pmat = this.flowPuffMat;
+    const pPos = puffs ? (puffs.geometry.getAttribute("position") as THREE.BufferAttribute) : null;
+    const pCol = puffs ? (puffs.geometry.getAttribute("aColor") as THREE.BufferAttribute) : null;
+    const pSize = puffs ? (puffs.geometry.getAttribute("aSize") as THREE.BufferAttribute) : null;
+    const ppos = pPos ? (pPos.array as Float32Array) : null;
+    const pcol = pCol ? (pCol.array as Float32Array) : null;
+    const psize = pSize ? (pSize.array as Float32Array) : null;
+    if (pmat) {
+      // Размер буфера рисования (физические пиксели с учётом pixelRatio),
+      // иначе спрайты на HiDPI-экранах были бы вдвое мельче задуманного.
+      const h = this.renderer.domElement.height || this.renderer.domElement.clientHeight || 720;
+      pmat.uniforms.uProj.value = (h * 0.5) / Math.tan((this.camera.fov * Math.PI) / 360);
+    }
+    const offs = this.flowPuffOffsets;
+    const sizes = this.flowPuffSizes;
+    const cellDx = this.flowVolumeStep;
+    const tail = this.flowVolumeTail;
+    const cycleSpeed = this.flowVolumeDomainLen * 0.28; // traverse the tunnel in ~3.6 s
+    const color = this.flowVolumeColor;
+    const setColor = (sp: number, alpha: number, arr: Float32Array, idx: number) => {
+      const ratio = Math.min(1, Math.max(0, sp));
+      // blue (slow) -> cyan -> green -> yellow -> red (fast)
+      color.setHSL((1 - ratio) * 0.66, 1.0, 0.56);
+      arr[idx] = color.r * alpha; arr[idx + 1] = color.g * alpha; arr[idx + 2] = color.b * alpha;
+    };
+    const sampleStream = (st: (typeof streams)[number], f: number): [number, number, number, number] => {
+      const n = st.pts.length / 3;
+      const i0 = Math.min(n - 1, Math.max(0, Math.floor(f)));
+      const i1 = Math.min(n - 1, i0 + 1);
+      const fx = Math.min(1, Math.max(0, f - i0));
+      return [
+        st.pts[i0 * 3] + (st.pts[i1 * 3] - st.pts[i0 * 3]) * fx,
+        st.pts[i0 * 3 + 1] + (st.pts[i1 * 3 + 1] - st.pts[i0 * 3 + 1]) * fx,
+        st.pts[i0 * 3 + 2] + (st.pts[i1 * 3 + 2] - st.pts[i0 * 3 + 2]) * fx,
+        st.speed[i0] + (st.speed[i1] - st.speed[i0]) * fx,
+      ];
+    };
+    let vi = 0;
+    let pi = 0;
+    for (let si = 0; si < streams.length; si++) {
+      const st = streams[si];
+      const L = st.len;
+      const span = L + tail;
+      const phase = this.flowVolumeTime * cycleSpeed + st.offset;
+      const head = ((phase % span) + span) % span;
+      // Streamline segments: a short glowing tail follows the packet head.
+      for (let j = 0; j < K; j++) {
+        for (let e = 0; e < 2; e++) {
+          const uu = (j + e) / K;
+          const d = head - tail + uu * tail;
+          const dc = Math.min(L, Math.max(0, d));
+          const [px, py, pz, sp] = sampleStream(st, dc / st.step);
+          const alpha = d >= 0 && d <= L ? 0.10 + 0.55 * Math.sin(Math.PI * uu) : 0;
+          pos[vi * 3] = px; pos[vi * 3 + 1] = py; pos[vi * 3 + 2] = pz;
+          setColor(sp, alpha, col, vi * 3);
+          vi++;
+        }
+      }
+      // Volumetric puffs: each stream carries several soft packets spread
+      // along its length, so the whole path shows a translucent moving cloud.
+      if (ppos && pcol && psize && offs && sizes) {
+        for (let q = 0; q < POFF; q++) {
+          const d = (((phase + offs[si * POFF + q]) % span) + span) % span;
+          if (d <= 0 || d >= L) {
+            ppos[pi * 3] = st.pts[0]; ppos[pi * 3 + 1] = st.pts[1]; ppos[pi * 3 + 2] = st.pts[2];
+            pcol[pi * 3] = 0; pcol[pi * 3 + 1] = 0; pcol[pi * 3 + 2] = 0;
+            psize[pi] = 0;
+            pi++;
+            continue;
+          }
+          const [px, py, pz, sp] = sampleStream(st, d / st.step);
+          const env = Math.sin(Math.PI * (d / L));
+          const alpha = 0.045 + 0.11 * Math.pow(Math.max(0, env), 0.8);
+          ppos[pi * 3] = px; ppos[pi * 3 + 1] = py; ppos[pi * 3 + 2] = pz;
+          setColor(sp, alpha, pcol, pi * 3);
+          psize[pi] = cellDx * (1.25 + 0.9 * sp) * sizes[si * POFF + q] * (0.6 + 0.4 * env);
+          pi++;
+        }
+      }
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    if (pPos) pPos.needsUpdate = true;
+    if (pCol) pCol.needsUpdate = true;
+    if (pSize) pSize.needsUpdate = true;
+  }
+
+  private stepFlowVolume(dt: number): void {
+    this.flowVolumeTime += dt;
+    this.updateFlowVolume();
+  }
+  setFlowParticles(frames: { t: number; points: [number, number, number][] }[] | null): void {
+    this.flowFrames = Array.isArray(frames) && frames.length ? frames : null;
+    this.flowFrameIndex = 0;
+    this.flowFrameTime = 0;
+    if (!this.flowFrames) {
+      if (this.flowPoints) { this.flow.remove(this.flowPoints); this.flowPoints.geometry.dispose(); (this.flowPoints.material as THREE.Material).dispose(); this.flowPoints = null; }
+      this.flowVel = null;
+      if (!this.flowVolume && !this.flowPuffs) this.flowActive = false;
+      this.invalidate();
+      return;
+    }
+    this.applyFlowFrame(0);
+    this.flowActive = true;
+    this.invalidate();
+  }
+
+  private applyFlowFrame(index: number): void {
+    const frames = this.flowFrames;
+    if (!frames || !frames.length) return;
+    const fr = frames[Math.max(0, Math.min(frames.length - 1, index))];
+    const pts = Array.isArray((fr as any).points) ? (fr as any).points : [];
+    const count = pts.length;
+    if (!this.flowPoints || (this.flowPoints.geometry.getAttribute("position") as THREE.BufferAttribute).count !== count) {
+      if (this.flowPoints) {
+        this.flow.remove(this.flowPoints);
+        this.flowPoints.geometry.dispose();
+        (this.flowPoints.material as THREE.Material).dispose();
+      }
+      const pos = new Float32Array(count * 3);
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      const mat = new THREE.PointsMaterial({ color: 0x66ccff, size: 2.2, transparent: true, opacity: 0.85, depthWrite: false });
+      this.flowPoints = new THREE.Points(geom, mat);
+      this.flow.add(this.flowPoints);
+    }
+    const attr = this.flowPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    for (let i = 0; i < count; i++) {
+      const p = pts[i] || [0,0,0];
+      arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2];
+    }
+    attr.needsUpdate = true;
+  }
+
+  /** 3D flow visualization in wind tunnel (visual preview around selected part bbox). */
+  setFlowField(cfg: { enabled: boolean; tunnel: { length: number; width: number; height: number; inletMps: number }; obstacle?: THREE.Box3 | null }): void {
+    // Реальный результат не должен затираться синтетическим preview, но при
+    // выключении режима деактивация обязана пройти (иначе сцена продолжает
+    // перерисовываться вхолостую с flowActive=true).
+    if (cfg.enabled && ((this.flowFrames && this.flowFrames.length) || this.flowVolume || this.flowPuffs)) {
+      this.flowActive = true; // keep real result animating
+      this.invalidate();
+      return;
+    }
+    if (this.flowPoints) {
+      this.flow.remove(this.flowPoints);
+      this.flowPoints.geometry.dispose();
+      (this.flowPoints.material as THREE.Material).dispose();
+      this.flowPoints = null;
+      this.flowVel = null;
+    }
+    this.flowActive = cfg.enabled;
+    this.flowBounds = null;
+    let obstacle = cfg.obstacle ?? null;
+    let obstacleObj: THREE.Object3D | null = null;
+    if (!obstacle && this.selectedName) {
+      const loaded = this.parts.get(this.selectedName);
+      if (loaded?.object) {
+        obstacleObj = loaded.object;
+        const box = new THREE.Box3().setFromObject(loaded.object);
+        if (!box.isEmpty()) obstacle = box;
+      }
+    }
+    this.flowObstacle = obstacle;
+    this.flowObstacleObj = obstacleObj;
+    if (!cfg.enabled) { this.invalidate(); return; }
+
+    const L = Math.max(50, Number(cfg?.tunnel?.length ?? 600));
+    const W = Math.max(20, Number(cfg?.tunnel?.width ?? 200));
+    const H = Math.max(20, Number(cfg?.tunnel?.height ?? 200));
+    const cx = this.bed[0] / 2;
+    const cy = this.bed[1] / 2;
+    const min = new THREE.Vector3(cx - L / 2, cy - W / 2, 0);
+    const max = new THREE.Vector3(cx + L / 2, cy + W / 2, H);
+    this.flowBounds = { min, max };
+
+    const count = 900;
+    const pos = new Float32Array(count * 3);
+    const vel = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3 + 0] = min.x + Math.random() * L;
+      pos[i * 3 + 1] = min.y + Math.random() * W;
+      pos[i * 3 + 2] = min.z + Math.random() * H;
+      vel[i] = 0.5 + Math.random() * 0.8;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({ color: 0x66ccff, size: 1.8, transparent: true, opacity: 0.75, depthWrite: false });
+    this.flowPoints = new THREE.Points(geom, mat);
+    this.flow.add(this.flowPoints);
+    this.flowVel = vel;
+    this.invalidate();
+  }
+
+  private stepFlow(dt: number): void {
+    if ((this.flowVolume || this.flowPuffs) && this.flowStreams) this.stepFlowVolume(dt);
+    if (this.flowFrames && this.flowFrames.length && this.flowPoints) {
+      this.flowFrameTime += dt;
+      const total = this.flowFrames[this.flowFrames.length - 1].t || 1;
+      const t = total > 0 ? (this.flowFrameTime % total) : 0;
+      let idx = this.flowFrameIndex;
+      while (idx + 1 < this.flowFrames.length && this.flowFrames[idx + 1].t <= t) idx++;
+      if (t < (this.flowFrames[idx]?.t ?? 0)) idx = 0;
+      this.flowFrameIndex = idx;
+      this.applyFlowFrame(idx);
+      return;
+    }
+    if (!this.flowActive || !this.flowPoints) return;
+    if (!this.flowBounds || !this.flowVel) return;
+    const pos = this.flowPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const min = this.flowBounds.min, max = this.flowBounds.max;
+    const L = max.x - min.x, W = max.y - min.y, H = max.z - min.z;
+    const obs = this.flowObstacle;
+    const obsObj = this.flowObstacleObj;
+    const obsPad = obs ? obs.clone().expandByScalar(6) : null;
+    const ray = new THREE.Raycaster();
+    const dir = new THREE.Vector3(1, 0, 0);
+    for (let i = 0; i < this.flowVel.length; i++) {
+      const idxp = i * 3;
+      let x = arr[idxp], y = arr[idxp + 1], z = arr[idxp + 2];
+      const speed = this.flowVel[i] * Math.max(20, L * 0.15);
+      let vx = speed, vy = 0, vz = 0;
+      if (obsPad && obs && obsPad.containsPoint(new THREE.Vector3(x, y, z))) {
+        const c = obs.getCenter(new THREE.Vector3());
+        const size = obs.getSize(new THREE.Vector3());
+        const dy = (y - c.y) / Math.max(1, size.y * 0.5);
+        const dz = (z - c.z) / Math.max(1, size.z * 0.5);
+        const nearSide = Math.abs(dy) > Math.abs(dz);
+        if (nearSide) vy += Math.sign(dy || 1) * speed * 1.6;
+        else vz += Math.sign(dz || 1) * speed * 1.6;
+        vx *= 0.55;
+        if (obs.containsPoint(new THREE.Vector3(x, y, z))) {
+          if (nearSide) y = c.y + Math.sign(dy || 1) * (size.y * 0.5 + 4);
+          else z = c.z + Math.sign(dz || 1) * (size.z * 0.5 + 4);
+          x = obs.min.x - 3;
+        }
+      }
+      const nxp = x + vx * dt;
+      const nyp = y + vy * dt;
+      const nzp = z + vz * dt;
+      let blocked = false;
+      if (obsObj && obs && obs.clone().expandByScalar(2).containsPoint(new THREE.Vector3(nxp, nyp, nzp))) {
+        const origin = new THREE.Vector3(x, y, z);
+        const seg = new THREE.Vector3(nxp - x, nyp - y, nzp - z);
+        const len = seg.length();
+        if (len > 1e-6) {
+          dir.copy(seg).multiplyScalar(1 / len);
+          ray.set(origin, dir);
+          ray.far = len + 1;
+          const hits = ray.intersectObject(obsObj, true);
+          if (hits.length > 0) blocked = true;
+        } else if (obs.containsPoint(new THREE.Vector3(nxp, nyp, nzp))) {
+          blocked = true;
+        }
+      }
+      if (blocked && obs) {
+        const c = obs.getCenter(new THREE.Vector3());
+        const size = obs.getSize(new THREE.Vector3());
+        const dy = (y - c.y);
+        const dz = (z - c.z);
+        if (Math.abs(dy) > Math.abs(dz)) y = c.y + Math.sign(dy || 1) * (size.y * 0.5 + 4);
+        else z = c.z + Math.sign(dz || 1) * (size.z * 0.5 + 4);
+        x = Math.min(x, obs.min.x - 2);
+      } else {
+        x = nxp; y = nyp; z = nzp;
+      }
+      if (x > max.x || y < min.y || y > max.y || z < min.z || z > max.z) {
+        x = min.x + Math.random() * (L * 0.05);
+        y = min.y + Math.random() * W;
+        z = min.z + Math.random() * H;
+      }
+      arr[idxp] = x; arr[idxp + 1] = y; arr[idxp + 2] = z;
+    }
+    pos.needsUpdate = true;
+  }
+  setTunnel(size: { length: number; width: number; height: number; origin?: [number, number, number] } | null): void {
     while (this.tunnel.children.length) {
       const c = this.tunnel.children.pop()!;
       const m = c as THREE.LineSegments;
       m.geometry?.dispose();
       (m.material as THREE.Material | undefined)?.dispose?.();
     }
+    // In tunnel mode the blue axis-aligned selection BoxHelper around the model
+    // is misleading: it looks like a bounding-box collider for the CFD flow.
+    // The selected part is still marked by its emissive glow.
+    this.tunnelActive = !!size;
+    if (this.outline) this.outline.visible = !this.tunnelActive;
     if (!size) { this.invalidate(); return; }
     const geom = new THREE.BoxGeometry(size.length, size.width, size.height);
     const edges = new THREE.EdgesGeometry(geom);
     geom.dispose();
-    const mat = new THREE.LineBasicMaterial({ color: 0x4da3ff, transparent: true, opacity: 0.6 });
+    const mat = new THREE.LineBasicMaterial({ color: 0x4da3ff, transparent: true, opacity: 0.45 });
     const lines = new THREE.LineSegments(edges, mat);
-    lines.position.set(size.length / 2, 0, size.height / 2); // simple placement: inlet at x=0, centered in Y
+    // После расчёта origin приходит из поля (угол реальной сетки): рамка точно
+    // совпадает с объёмом потока. Иначе — ящик, центрированный на столе.
+    if (size.origin) {
+      lines.position.set(
+        size.origin[0] + size.length / 2,
+        size.origin[1] + size.width / 2,
+        size.origin[2] + size.height / 2,
+      );
+    } else {
+      // Тот же ящик, что и CFD-домен: центр стола (x,y), стоит на Z=0.
+      lines.position.set(this.bed[0] / 2, this.bed[1] / 2, size.height / 2);
+    }
     this.tunnel.add(lines);
     this.invalidate();
   }
@@ -719,6 +1292,14 @@ export class Viewport {
     // Имя запоминается: после замены детали рамку надо построить заново —
     // старая держалась за освобождённый объект и показывала прежний габарит.
     this.selectedName = name;
+    if (this.flowActive && this.flowBounds) {
+      let obstacle: THREE.Box3 | null = null;
+      let obstacleObj: THREE.Object3D | null = null;
+      const loaded = name ? this.parts.get(name) : undefined;
+      if (loaded?.object) { obstacleObj = loaded.object; const box = new THREE.Box3().setFromObject(loaded.object); if (!box.isEmpty()) obstacle = box; }
+      this.flowObstacle = obstacle;
+      this.flowObstacleObj = obstacleObj;
+    }
     if (this.outline) {
       this.scene.remove(this.outline);
       this.outline.geometry.dispose();
@@ -745,6 +1326,7 @@ export class Viewport {
       const material = this.outline.material as THREE.LineBasicMaterial;
       material.transparent = true;
       material.opacity = 0.75;
+      this.outline.visible = !this.tunnelActive;
       this.scene.add(this.outline);
     }
     this.invalidate();
@@ -1283,6 +1865,7 @@ export class Viewport {
   private loop = (): void => {
     this.frame = 0;
     if (this.disposed) return;
+    if (this.flowActive) { this.stepFlow(1 / 60); this.dirty = true; }
     // update() возвращает true, пока орбита докатывается по инерции: тогда
     // нужен следующий кадр. Остальное время кадры не запрашиваются вовсе.
     const moved = this.controls.update();
@@ -1302,7 +1885,7 @@ export class Viewport {
     this.renderer.render(this.scene, this.camera);
     this.caliper.render(this.scene, this.camera, this.canvas.clientHeight);
     for (const listener of this.cameraListeners) listener(this.camera);
-    if (moved) this.schedule();
+    if (moved || this.flowActive) this.schedule();
   };
 
   // ------------------------------------------------------------ симуляция
@@ -1468,6 +2051,8 @@ export class Viewport {
     for (const { object } of this.ghosts.values()) disposeTree(object);
     this.ghosts.clear();
     this.ghostPending.clear();
+    if (this.flowPoints) { this.flowPoints.geometry.dispose(); (this.flowPoints.material as THREE.Material).dispose(); }
+    this.disposeFlowVolume();
     this.plate.dispose();
     this.environment.dispose();
     this.cameraListeners.clear();

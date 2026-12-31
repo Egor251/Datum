@@ -148,20 +148,27 @@ function PartProps({ name }: { name: string }) {
 function PlacementCard({ name, placement }: { name: string; placement: { move: number[]; rotate: number[] } }) {
   const moved = placement.move.some(Boolean) || placement.rotate.some(Boolean);
   const nums = (v: number[], unitName: string) => v.map((x) => amount(x, "", 3)).join(", ") + unitName;
+  const viewMode = useUi((st) => st.viewMode);
+  const isPrint = viewMode === "print";
   return (
     <div className="card">
-      <div className="card-title">Положение на столе</div>
+      <div className="card-title">Положение на столе (печать)</div>
       <Row label="Сдвиг">{nums(placement.move, " мм")}</Row>
       <Row label="Поворот X→Y→Z">{nums(placement.rotate, "°")}</Row>
       <div className="sub" style={{ marginTop: 6 }}>
-        {moved ? "записано в placement.yaml — скрипт детали не менялся"
-          : "там, где её поставил скрипт; двигать — M, поворачивать — R"}
+        {!isPrint
+          ? "Сейчас режим «Сборка»: placement сохранён, но не применяется к виду."
+          : moved
+            ? "Записано в placement.yaml — скрипт детали не менялся."
+            : "На своём месте. В режиме «Печать» можно двигать деталь в viewport (M/R)."}
       </div>
       {moved && (
         <div className="button-row">
-          <button onClick={() => void useDoc.getState().placePart(name, [0, 0, 0], [0, 0, 0])}>
+          <button disabled={!isPrint}
+            title={isPrint ? "Сбросить placement" : "Переключитесь в режим «Печать»"}
+            onClick={() => void useDoc.getState().placePart(name, [0, 0, 0], [0, 0, 0])}>
             <RotateCcw size={14} />
-            Сбросить положение
+            Сбросить позицию
           </button>
         </div>
       )}

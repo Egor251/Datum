@@ -1,4 +1,4 @@
-/** CFD-проигрыватель: покадровая запись поля течения из `cfd_sim`. */
+﻿/** CFD flow/playback store. */
 
 import { create } from "zustand";
 
@@ -30,9 +30,25 @@ export interface FlowPlayback {
   assumes?: string[];
 }
 
+export interface ParticleFrame3D {
+  t: number;
+  points: [number, number, number][];
+}
+
+export interface FlowVolume {
+  nx: number; ny: number; nz: number;
+  dx: number;
+  origin: [number, number, number];
+  u: number[]; v: number[]; w: number[];
+  p?: number[];
+  solid: number[];
+}
+
 interface FlowState {
   notice: FlowNotice | null;
   playback: FlowPlayback | null;
+  particles3d: ParticleFrame3D[] | null;
+  volume: FlowVolume | null;
   t: number;
   playing: boolean;
   loading: boolean;
@@ -41,6 +57,9 @@ interface FlowState {
   announce: (n: FlowNotice) => void;
   setTunnel: (t: Partial<TunnelConfig>) => void;
   open: () => Promise<void>;
+  loadParticles3d: (url: string) => Promise<void>;
+  loadVolume: (url: string) => Promise<void>;
+  clearVolume: () => void;
   close: () => void;
   dismiss: () => void;
   seek: (t: number) => void;
@@ -50,13 +69,15 @@ interface FlowState {
 export const useFlow = create<FlowState>((set, get) => ({
   notice: null,
   playback: null,
+  particles3d: null,
+  volume: null,
   t: 0,
   playing: false,
   loading: false,
   error: null,
   tunnel: { length: 600, width: 200, height: 200, inletMps: 10 },
   announce: (notice) => set({ notice, error: null }),
-  setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })), 
+  setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })),
   open: async () => {
     const notice = get().notice;
     if (!notice) return;
@@ -64,16 +85,53 @@ export const useFlow = create<FlowState>((set, get) => ({
     try {
       const { token } = await endpoint();
       const r = await fetch(notice.url, { headers: { "X-Datum-Token": token } });
-      if (!r.ok) throw new Error(`сервер ответил ${r.status}`);
-      const raw = (await r.json()) as FlowPlayback;
-      if (raw.kind !== "cfd" || !Array.isArray(raw.frames) || raw.frames.length === 0) {
-        throw new Error("запись не той формы");
+      if (!r.ok) throw new Error(`Не удалось загрузить playback (${r.status})`);
+      const raw = (await r.json()) as any;
+      if (raw.kind === "cfd3d" && Array.isArray(raw.frames)) {
+        set({ particles3d: raw.frames as ParticleFrame3D[], playback: null, t: 0, playing: true, loading: false, notice: null });
+        return;
       }
-      set({ playback: raw, t: 0, playing: true, loading: false, notice: null });
+      if (raw.kind !== "cfd" || !Array.isArray(raw.frames) || raw.frames.length === 0) {
+        throw new Error("Playback имеет неизвестный формат.");
+      }
+      set({ playback: raw as FlowPlayback, t: 0, playing: true, loading: false, notice: null });
     } catch (e) {
       set({ loading: false, error: e instanceof Error ? e.message : String(e) });
     }
   },
+  loadParticles3d: async (url: string) => {
+    set({ loading: true, error: null });
+    try {
+      const { token } = await endpoint();
+      const r = await fetch(url, { headers: { "X-Datum-Token": token } });
+      if (!r.ok) throw new Error(`Не удалось загрузить 3D playback (${r.status})`);
+      const raw = (await r.json()) as any;
+      const frames = Array.isArray(raw.frames) ? raw.frames.filter((f: any) => f && Array.isArray(f.points)) : [];
+      if (!frames.length) throw new Error(`3D playback пуст (kind=${String(raw?.kind ?? "?")}, frames=${Array.isArray(raw?.frames) ? raw.frames.length : "not-array"}).`);
+      console.info("[CFD] particles loaded", { kind: raw.kind, frames: frames.length, points: frames[0]?.points?.length ?? 0 });
+      set({ particles3d: frames as ParticleFrame3D[], playback: null, loading: false, error: null, playing: true, t: 0 });
+    } catch (e) {
+      set({ loading: false, error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+  },
+  loadVolume: async (url: string) => {
+    try {
+      const { token } = await endpoint();
+      const r = await fetch(url, { headers: { "X-Datum-Token": token } });
+      if (!r.ok) throw new Error(`Не удалось загрузить volume (${r.status})`);
+      const raw = (await r.json()) as any;
+      if (!raw || !Array.isArray(raw.u) || !Array.isArray(raw.v) || !Array.isArray(raw.w)) throw new Error("volume format invalid");
+      const solidN = Array.isArray(raw.solid) ? raw.solid.length : 0;
+      console.info("[CFD] volume loaded", { nx: raw.nx, ny: raw.ny, nz: raw.nz, dx: raw.dx, origin: raw.origin, cells: raw.u.length, solid: solidN });
+      set({ volume: raw as FlowVolume, particles3d: null, error: null });
+    } catch (e) {
+      console.error("[CFD] volume load error", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
+  },
+  clearVolume: () => set({ volume: null, particles3d: null }),
   close: () => set({ playback: null, playing: false, t: 0 }),
   dismiss: () => set({ notice: null, error: null }),
   seek: (t) => set({ t }),

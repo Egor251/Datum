@@ -659,8 +659,19 @@ export const useDoc = create<DocState>((set, get) => ({
     const before = get().build[part]?.placement;
     get().setProblem("build", null);
     try {
+      const ui = useUi.getState();
+      // Placement is a print-layout concept. In assembly mode keep model read-only.
+      if (ui.viewMode !== "print") {
+        get().setProblem("build", "Перемещение деталей доступно в режиме «Печать». В «Сборке» показаны исходные координаты.");
+        return false;
+      }
+      // Optional print-mode safety: don't allow going below table in Z.
+      let nextMove: [number, number, number] = [move[0], move[1], move[2]];
+      if (ui.snapToBed && nextMove[2] < 0) {
+        nextMove = [nextMove[0], nextMove[1], 0];
+      }
       const { result } = await runOp<{ error?: string }>("part_place", {
-        project: get().project, part, move, rotate,
+        project: get().project, part, move: nextMove, rotate,
       });
       if (result.error) {
         get().setProblem("build", result.error);

@@ -80,6 +80,10 @@ export function Parts() {
             <Download size={15} />
             {exporting ? "Выгружаю…" : "Выгрузить"}
           </button>
+
+        <div className="sub" style={{ marginTop: 6, padding: "0 4px" }}>
+          Экспорт/слайс использует раскладку режима «Печать» (placement).
+        </div>
         </div>
 
         {problem && <div className="alert">{problem}</div>}

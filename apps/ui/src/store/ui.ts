@@ -24,8 +24,25 @@ export type RightTab = "props" | "checks" | "params";
 /** Вкладки нижней панели. */
 export type DockTab = "agent" | "log" | "api" | "flow";
 
-/** ????? ????: ????????? ??? ?????? ??? ??????/????????. */
+/** Режим вида: печать (placement применён) или сборка (исходные координаты). */
 export type ViewMode = "print" | "assembly";
+
+/** localStorage недоступен в тестах и некоторых webview — не валим стор. */
+function loadViewMode(): ViewMode {
+  try {
+    return localStorage.getItem("datum.viewMode") === "assembly" ? "assembly" : "print";
+  } catch {
+    return "print";
+  }
+}
+
+function saveViewMode(mode: ViewMode): void {
+  try {
+    localStorage.setItem("datum.viewMode", mode);
+  } catch {
+    /* приватный режим / отсутствующее хранилище — на сессию достаточно */
+  }
+}
 
 /** Что с терминалом агента — для строки состояния. */
 export type AgentState = "idle" | "starting" | "running" | "exited" | "failed";
@@ -123,6 +140,9 @@ interface UiState {
   setSpread: (spread: number) => void;
   setViewMode: (mode: ViewMode) => void;
   setWindTunnelMode: (on: boolean) => void;
+  /** В режиме печати прижимать деталь к столу (minZ >= 0). */
+  snapToBed: boolean;
+  setSnapToBed: (on: boolean) => void;
   /** Показать звено в положении u; 0 — вернуть на место. */
   setJoint: (name: string, u: number) => void;
   /** Все звенья — в собранное положение. */
@@ -162,8 +182,9 @@ export const useUi = create<UiState>((set, get) => ({
   plane: null,
   at: 0,
   spread: 0,
-  viewMode: "print",
+  viewMode: loadViewMode(),
   windTunnelMode: false,
+  snapToBed: true,
   joints: {},
   hidden: [],
   ghostShown: {},
@@ -228,8 +249,9 @@ export const useUi = create<UiState>((set, get) => ({
   setSpread: (spread) =>
     set(spread > 0 ? { spread, tool: "none", plane: null, joints: {} } : { spread }),
 
-  setViewMode: (viewMode) => set({ viewMode, spread: 0, joints: {} }),
+  setViewMode: (viewMode) => { saveViewMode(viewMode); set({ viewMode, spread: 0, joints: {}, tool: "none" }); },
   setWindTunnelMode: (windTunnelMode) => set({ windTunnelMode }),
+  setSnapToBed: (snapToBed) => set({ snapToBed }),
   setJoint: (name, u) =>
     set((s) => {
       const joints = { ...s.joints };
