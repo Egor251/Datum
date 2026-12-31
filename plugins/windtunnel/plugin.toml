@@ -1,0 +1,17 @@
+[plugin]
+id = "windtunnel"
+name = "Аэротруба / CFD"
+version = "0.2.0"
+description = "3D-аэродинамический расчёт обтекания: решатели LBM D3Q19 (Rust и XLB/JAX), цветные объёмные струи во вьюпорте, трассеры, прогресс и испытательная поза в режиме сборки."
+kind = "feature"
+# Python entry регистрирует операции cfd_* через декоратор @op при импорте.
+entry = "python/plugin_entry.py"
+# UI: штатная React-панель и слой вьюпорта пока входят в сборку приложения;
+# отдельный ui/index.js с UI-слотами появится на этапе внешних UI-бандлов.
+ops = ["cfd_sim", "cfd_tunnel", "cfd_progress"]
+solvers = ["lbm3d", "xlb3d"]
+
+[plugin.resources]
+# Тяжёлые рантаймы остаются в общем каталоге tools/ репозитория:
+# tools/windtunnel-lbm (Rust release exe) и tools/xlb-lbm (отдельный venv).
+runtimes = ["tools/windtunnel-lbm", "tools/xlb-lbm"]

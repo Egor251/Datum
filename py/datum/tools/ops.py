@@ -56,7 +56,8 @@ from datum.tools.ops_window import (  # noqa: F401
 
 __all__ = ["open_project", "clear_project_cache"]
 
-from datum.tools.ops_cfd import cfd_sim, cfd_tunnel  # noqa: E402,F401
+# cfd_sim/cfd_tunnel/cfd_progress предоставляются плагином plugins/windtunnel
+# (его entry импортирует datum.tools.ops_cfd) и поднимаются загрузчиком плагинов внизу.
 from datum.tools import ops_sim  # noqa: E402,F401
 from datum.tools import ops_params  # noqa: E402,F401
 from datum.tools import ops_script  # noqa: E402,F401
@@ -69,3 +70,13 @@ from datum.tools import ops_lessons  # noqa: E402,F401
 from datum.tools import ops_multi  # noqa: E402,F401
 from datum.tools import ops_project  # noqa: E402,F401
 from datum.tools import ops_sim_export  # noqa: E402,F401
+from datum.tools import ops_plugins  # noqa: E402,F401
+
+# Активировать включённые плагины (их entry регистрирует дополнительные @op).
+# Ошибки плагинов не должны валить импорт ядра.
+try:  # pragma: no cover - зависит от каталога plugins/
+    from datum.plugins.manager import load_enabled_plugins as _load_plugins
+    _load_plugins()
+except Exception as _plugin_exc:  # noqa: BLE001
+    import logging as _logging
+    _logging.getLogger("datum.plugins").exception("plugin load failed: %s", _plugin_exc)

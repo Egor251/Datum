@@ -22,7 +22,7 @@ export type LeftTab = "scene" | "models" | "versions";
 /** Вкладки правой панели. */
 export type RightTab = "props" | "checks" | "params";
 /** Вкладки нижней панели. */
-export type DockTab = "agent" | "log" | "api" | "flow";
+export type DockTab = "agent" | "log" | "api" | "flow" | "plugins";
 
 /** Режим вида: печать (placement применён) или сборка (исходные координаты). */
 export type ViewMode = "print" | "assembly";
