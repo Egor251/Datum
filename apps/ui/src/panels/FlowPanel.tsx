@@ -11,16 +11,14 @@ function num(v: string, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+type SolverId = "lbm3d" | "xlb3d";
+
 export function FlowPanel() {
   const [frames, setFrames] = useState(48);
-  const [gamma, setGamma] = useState(2.0);
-  const [alpha, setAlpha] = useState(0.5);
-  const [nu, setNu] = useState(0.02);
-  const [solver, setSolver] = useState<'viewport3d'|'lbm3d'|'xlb3d'|'auto'|'lbm2d'|'potential2d'|'synthetic'>('lbm3d');
+  const [solver, setSolver] = useState<SolverId>("lbm3d");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const playback = useFlow((s) => s.playback);
-  const announce = useFlow((s) => s.announce);
   const tunnel = useFlow((s) => s.tunnel);
   const setTunnel = useFlow((s) => s.setTunnel);
   const simRunning = useFlow((s) => s.simRunning);
@@ -42,12 +40,6 @@ export function FlowPanel() {
   }, [selected, build]);
 
   async function run() {
-    if (solver === "viewport3d") {
-      useFlow.getState().clearVolume();
-      useUi.getState().setWindTunnelMode(true);
-      setMsg("3D поток включён в viewport (preview). Для реального 3D расчёта выбери LBM 3D.");
-      return;
-    }
     setBusy(true);
     useFlow.getState().setSimRunning(true);
     setMsg(null);
@@ -58,7 +50,7 @@ export function FlowPanel() {
         part: selected ?? undefined,
         pose,
         solver,
-        frames, gamma, alpha, nu,
+        frames,
         tunnel_length_mm: tunnel.length,
         tunnel_width_mm: tunnel.width,
         tunnel_height_mm: tunnel.height,
@@ -68,38 +60,32 @@ export function FlowPanel() {
       if (result?.error) throw new Error(String(result.error));
       const url = result?.playback?.url;
       console.info("[CFD] result", { solver, mode: result?.mode, kind: result?.playback?.kind, url, frames: result?.frames, field: result?.field?.url });
-      if (typeof url === "string" && url) {
-        if (result?.playback?.kind === "cfd3d" || result?.solver === "lbm3d" || result?.mode === "lbm3d-navier-stokes") {
-          // Primary visualisation is the colour volumetric flow (streamlines +
-          // soft packets); tracer frames are only a fallback if the field blob
-          // is missing or fails to load.
-          let visual = "volume";
-          if (result?.field?.url) {
-            try {
-              await useFlow.getState().loadVolume(result.field.url);
-            } catch (volErr) {
-              console.error("[CFD] volume fallback to particles", volErr);
-              await useFlow.getState().loadParticles3d(url);
-              visual = "particles";
-            }
-          } else {
-            await useFlow.getState().loadParticles3d(url);
-            visual = "particles";
-          }
-          useUi.getState().setWindTunnelMode(true);
-          const loaded = useFlow.getState();
-          console.info("[CFD] loaded", { visual, frames: loaded.particles3d?.length ?? 0, volume: loaded.volume ? [loaded.volume.nx, loaded.volume.ny, loaded.volume.nz] : null });
-          setMsg((result?.report ?? "3D LBM расчёт готов.") + (visual === "volume"
-            ? " Загружено объёмное поле: цветные струи и объёмные сгустки по скорости."
-            : " Поле не загрузилось — показаны трассерные частицы."));
-        } else {
-          useFlow.getState().clearVolume();
-          announce({ url, frames: Number(result.frames ?? frames) });
-          setMsg(result?.report ?? `Симуляция готова: ${result.frames ?? frames} кадров.`);
+      if (typeof url !== "string" || !url) {
+        setMsg(result?.report ?? "Расчёт завершён, но playback URL не найден.");
+        return;
+      }
+      // Primary visualisation is the colour volumetric flow (streamlines +
+      // soft packets); tracer frames are only a fallback if the field blob is
+      // missing or fails to load.
+      let visual = "volume";
+      if (result?.field?.url) {
+        try {
+          await useFlow.getState().loadVolume(result.field.url);
+        } catch (volErr) {
+          console.error("[CFD] volume fallback to particles", volErr);
+          await useFlow.getState().loadParticles3d(url);
+          visual = "particles";
         }
       } else {
-        setMsg(result?.report ?? "Симуляция завершена, но playback URL не найден.");
+        await useFlow.getState().loadParticles3d(url);
+        visual = "particles";
       }
+      useUi.getState().setWindTunnelMode(true);
+      const loaded = useFlow.getState();
+      console.info("[CFD] loaded", { visual, frames: loaded.particles3d?.length ?? 0, volume: loaded.volume ? [loaded.volume.nx, loaded.volume.ny, loaded.volume.nz] : null });
+      setMsg((result?.report ?? "3D LBM расчёт готов.") + (visual === "volume"
+        ? " Загружено объёмное поле: цветные струи и объёмные сгустки по скорости."
+        : " Поле не загрузилось — показаны трассерные частицы."));
     } catch (e) {
       console.error("[CFD] error", e);
       setMsg(e instanceof Error ? e.message : String(e));
@@ -172,47 +158,49 @@ export function FlowPanel() {
           </button>
         </div>
         <div className="sub">
-          Реальный 3D расчёт по геометрии модели в объёме аэротрубы: встроенный Rust LBM D3Q19
-          или XLB (JAX/Warp). Результат — цветные объёмные струи (цвет по скорости) прямо в 3D-виде.
-          LBM 2D / Potential / Synthetic — упрощённые preview. Для drag: Move/Rotate (M/R).
+          Реальный 3D-расчёт обтекания геометрии модели решателем LBM D3Q19
+          (встроенный Rust или XLB/JAX). Результат — цветные объёмные струи
+          (цвет по скорости) прямо в 3D-виде. Для вращения/перемещения детали: M/R.
         </div>
       </div>
 
       <div style={{ display: "grid", gap: 8 }}>
         <div className="sub"><strong>Туннель</strong></div>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Длина (мм)</span><input type="number" value={tunnel.length} onChange={(e) => setTunnel({ length: num(e.target.value, 600) })} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Ширина (мм)</span><input type="number" value={tunnel.width} onChange={(e) => setTunnel({ width: num(e.target.value, 200) })} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Высота (мм)</span><input type="number" value={tunnel.height} onChange={(e) => setTunnel({ height: num(e.target.value, 200) })} /></label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Вход (м/с)</span><input type="number" step="0.1" value={tunnel.inletMps} onChange={(e) => setTunnel({ inletMps: num(e.target.value, 10) })} /></label>
+        <label title="Длина расчётной области вдоль потока, мм." style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Длина (мм)</span><input type="number" value={tunnel.length} onChange={(e) => setTunnel({ length: num(e.target.value, 600) })} /></label>
+        <label title="Ширина расчётной области (поперёк потока), мм." style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Ширина (мм)</span><input type="number" value={tunnel.width} onChange={(e) => setTunnel({ width: num(e.target.value, 200) })} /></label>
+        <label title="Высота расчётной области от стола (Z=0), мм." style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Высота (мм)</span><input type="number" value={tunnel.height} onChange={(e) => setTunnel({ height: num(e.target.value, 200) })} /></label>
+        <label title="Скорость на входе в трубу, м/с. В решателе пересчитывается в безразмерную lattice-скорость." style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Вход (м/с)</span><input type="number" step="0.1" value={tunnel.inletMps} onChange={(e) => setTunnel({ inletMps: num(e.target.value, 10) })} /></label>
         <div className="sub">Размеры и скорость применяются к следующему расчёту; после расчёта синяя рамка строится по реальной сетке поля, поэтому рамка и объёмный поток всегда совпадают.</div>
       </div>
 
       <div style={{ display: "grid", gap: 8, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
-        <div className="sub"><strong>Поток / preview</strong></div>
-                <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div className="sub"><strong>3D-решатель</strong></div>
+        <label
+          style={{ display: "flex", gap: 8, alignItems: "center" }}
+          title="Какой настоящий 3D LBM-решатель считатет поле."
+        >
           <span style={{ width: 110 }}>Солвер</span>
-          <select value={solver} onChange={(e) => setSolver(e.target.value as any)} style={{ flex: 1 }}>
-            <option value="viewport3d">3D частицы (viewport, быстрый preview)</option>
-            <option value="lbm3d">LBM 3D (Navier-Stokes, Rust, быстро)</option>
-            <option value="xlb3d">XLB 3D (JAX/Warp LBM, Apache-2.0)</option>
-            <option value="auto">Auto (LBM2D / synthetic)</option>
-            <option value="lbm2d">LBM 2D (сечение детали)</option>
-            <option value="potential2d">Potential 2D (сечение, preview)</option>
-            <option value="synthetic">Synthetic vortex (без геометрии)</option>
+          <select
+            value={solver}
+            onChange={(e) => setSolver(e.target.value as SolverId)}
+            style={{ flex: 1 }}
+            title="LBM 3D (Rust): быстрый встроенный D3Q19. XLB 3D: D3Q19 на JAX/Warp (Apache-2.0), медленнее на этом CPU."
+          >
+            <option value="lbm3d">LBM 3D · Rust D3Q19 (быстрый, встроенный)</option>
+            <option value="xlb3d">XLB 3D · JAX/Warp D3Q19 (Apache-2.0)</option>
           </select>
         </label>
-        <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Кадры</span><input type="number" min={4} max={120} value={frames} onChange={(e) => setFrames(num(e.target.value, 24))} /></label>
-        {solver !== "lbm3d" && (
-          <>
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Gamma</span><input type="number" step="0.1" value={gamma} onChange={(e) => setGamma(num(e.target.value, 2))} /></label>
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Alpha</span><input type="number" step="0.1" value={alpha} onChange={(e) => setAlpha(num(e.target.value, 0.5))} /></label>
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}><span style={{ width: 110 }}>Nu</span><input type="number" step="0.01" value={nu} onChange={(e) => setNu(num(e.target.value, 0.02))} /></label>
-          </>
-        )}
+        <label
+          style={{ display: "flex", gap: 8, alignItems: "center" }}
+          title="Число кадров анимации (4–120). Для 3D LBM это также масштаб прогона: число шагов решателя = max(200, кадры×15), а сами кадры — сколько состояний трассеров сохраняется. Больше кадров — плавнее анимация, но дольше расчёт и больше файл."
+        >
+          <span style={{ width: 110 }}>Кадры</span>
+          <input title="Число кадров анимации; для 3D LBM — ещё и масштаб числа шагов (max(200, кадры×15))." type="number" min={4} max={120} value={frames} onChange={(e) => setFrames(num(e.target.value, 24))} />
+        </label>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <button className="primary" disabled={busy} onClick={() => void run()}>
             <Play size={14} style={{ marginRight: 6 }} />
-            {busy ? "Считаю..." : "Запустить расчёт"}
+            {busy ? "Считаю 3D-поток..." : "Запустить расчёт"}
           </button>
           {playback && <span className="sub">Playback загружен ({playback.frames.length} кадров)</span>}
         </div>
@@ -244,8 +232,8 @@ export function FlowPanel() {
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button disabled={busy || !selected} onClick={() => void applyTransform()}>Применить к детали</button>
-          <button disabled={busy || !selected} onClick={centerInTunnel}>Центрировать в туннеле</button>
+          <button disabled={busy || simRunning || !selected} onClick={() => void applyTransform()}>Применить к детали</button>
+          <button disabled={busy || simRunning || !selected} onClick={centerInTunnel}>Центрировать в туннеле</button>
         </div>
       </div>
 
