@@ -189,6 +189,11 @@ export class Viewport {
   private flowVolumeTail = 0;
   private flowVolumeDomainLen = 1;
   private flowVolumeColor = new THREE.Color();
+  /** Последнее поле: нужен повторный рендер при смене настроек плотности/вида. */
+  private lastFlowField: Parameters<Viewport["setFlowVolume"]>[0] = null;
+  private flowOpts = { density: 1100, speed: 1, trail: 1, puff: 1, glow: 1 };
+  private flowTailBase = 0;
+  private flowRebuildTimer = 0;
   private tunnelActive = false;
   /** Испытательная поза трубы для assembly-геометрии (отдельна от placement). */
   private tunnelPose: { part: string; move: number[]; rotate: number[] } | null = null;
@@ -525,6 +530,7 @@ export class Viewport {
 
 
   setFlowVolume(field: { nx:number; ny:number; nz:number; dx:number; origin:[number,number,number]; u:number[]; v:number[]; w:number[]; solid:number[]; p?:number[] } | null): void {
+    this.lastFlowField = field;
     this.disposeFlowVolume();
     this.flowVolumeTime = 0;
     // A real volumetric result replaces the synthetic preview particles.
@@ -606,8 +612,9 @@ export class Viewport {
     const bmax: [number, number, number] = [origin[0] + nx * dx, origin[1] + ny * dx, origin[2] + nz * dx];
     const ds = dx * 0.8;
     const maxSteps = Math.max(8, Math.ceil((nx * 1.1) / 0.8));
-    const tail = Math.max(dx * 12, nx * dx * 0.22);
-    const target = 1100;
+    this.flowTailBase = Math.max(dx * 12, nx * dx * 0.22);
+    const tail = this.flowTailBase * this.flowOpts.trail;
+    const target = Math.max(60, Math.min(2200, Math.round(this.flowOpts.density)));
     const POFF = 6;
     let seed = 0x9e3779b9;
     const rnd = () => {
@@ -699,7 +706,7 @@ export class Viewport {
     geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
     geom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
     const mat = new THREE.LineBasicMaterial({
-      vertexColors: true, transparent: true, opacity: 0.38, depthWrite: false,
+      vertexColors: true, transparent: true, opacity: Math.min(1, 0.38 * this.flowOpts.glow), depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     this.flowVolume = new THREE.LineSegments(geom, mat);
@@ -796,7 +803,9 @@ export class Viewport {
     const sizes = this.flowPuffSizes;
     const cellDx = this.flowVolumeStep;
     const tail = this.flowVolumeTail;
-    const cycleSpeed = this.flowVolumeDomainLen * 0.28; // traverse the tunnel in ~3.6 s
+    const cycleSpeed = this.flowVolumeDomainLen * 0.28 * this.flowOpts.speed;
+    const puffScale = this.flowOpts.puff;
+    const glow = this.flowOpts.glow; // traverse the tunnel in ~3.6 s
     const color = this.flowVolumeColor;
     const setColor = (sp: number, alpha: number, arr: Float32Array, idx: number) => {
       const ratio = Math.min(1, Math.max(0, sp));
@@ -851,10 +860,10 @@ export class Viewport {
           }
           const [px, py, pz, sp] = sampleStream(st, d / st.step);
           const env = Math.sin(Math.PI * (d / L));
-          const alpha = 0.045 + 0.11 * Math.pow(Math.max(0, env), 0.8);
+          const alpha = Math.min(1, (0.045 + 0.11 * Math.pow(Math.max(0, env), 0.8)) * glow);
           ppos[pi * 3] = px; ppos[pi * 3 + 1] = py; ppos[pi * 3 + 2] = pz;
           setColor(sp, alpha, pcol, pi * 3);
-          psize[pi] = cellDx * (1.25 + 0.9 * sp) * sizes[si * POFF + q] * (0.6 + 0.4 * env);
+          psize[pi] = cellDx * (1.25 + 0.9 * sp) * sizes[si * POFF + q] * (0.6 + 0.4 * env) * puffScale;
           pi++;
         }
       }
@@ -870,6 +879,30 @@ export class Viewport {
     this.flowVolumeTime += dt;
     this.updateFlowVolume();
   }
+
+  /**
+   * Настройки рендера объёмного потока (плотность, скорость анимации, след,
+   * размер сгустков, яркость). Плотность требует перестроения струй — оно
+   * дебаунсится; остальное применяется в следующем кадре без пересчёта.
+   */
+  setFlowOptions(patch: Partial<{ density: number; speed: number; trail: number; puff: number; glow: number }>): void {
+    const densityChanged = patch.density !== undefined
+      && Math.round(patch.density) !== Math.round(this.flowOpts.density);
+    Object.assign(this.flowOpts, patch);
+    if (this.flowTailBase > 0) this.flowVolumeTail = this.flowTailBase * this.flowOpts.trail;
+    if (this.flowVolume) {
+      const m = this.flowVolume.material as THREE.LineBasicMaterial;
+      m.opacity = Math.min(1, 0.38 * this.flowOpts.glow);
+    }
+    if (densityChanged && this.lastFlowField) {
+      window.clearTimeout(this.flowRebuildTimer);
+      this.flowRebuildTimer = window.setTimeout(() => {
+        if (this.lastFlowField) this.setFlowVolume(this.lastFlowField);
+      }, 220);
+    }
+    this.invalidate();
+  }
+
   setFlowParticles(frames: { t: number; points: [number, number, number][] }[] | null): void {
     this.flowFrames = Array.isArray(frames) && frames.length ? frames : null;
     this.flowFrameIndex = 0;

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Move3d, Play, Wind } from "lucide-react";
 
 import { runOp } from "../transport/client";
-import { useFlow } from "../store/flow";
+import { useFlow, DEFAULT_FLOW_VIZ } from "../store/flow";
 import { useDoc } from "../store/doc";
 import { useUi } from "../store/ui";
 
@@ -25,6 +25,8 @@ export function FlowPanel() {
   const tunnelPose = useFlow((s) => s.tunnelPose);
   const setTunnelPose = useFlow((s) => s.setTunnelPose);
   const simRunning = useFlow((s) => s.simRunning);
+  const viz = useFlow((s) => s.viz);
+  const setViz = useFlow((s) => s.setViz);
 
   const selected = useDoc((s) => s.selected);
   const parts = useDoc((s) => s.parts);
@@ -275,6 +277,43 @@ export function FlowPanel() {
             </div>
           </div>
         )}
+      </div>
+
+      <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "grid", gap: 7 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Wind size={15} />
+          <strong>Вид потока</strong>
+          <button
+            className="sub"
+            style={{ marginLeft: "auto", background: "none", border: "none", cursor: "pointer", textDecoration: "underline", padding: 0 }}
+            title="Вернуть все пять настроек к значениям по умолчанию"
+            onClick={() => setViz({ ...DEFAULT_FLOW_VIZ })}
+          >
+            сбросить
+          </button>
+        </div>
+        {([
+          { key: "density", label: "Плотность линий", min: 200, max: 2000, step: 50, fmt: (v: number) => `${v}`, tip: "Сколько траекторий-струй строится по полю. Больше — плотнее и нагляднее, но тяжелее рендер и перестроение." },
+          { key: "speed", label: "Скорость анимации", min: 0.25, max: 3, step: 0.05, fmt: (v: number) => `${v.toFixed(2)}×`, tip: "Только скорость движения светящихся частиц на экране, не физическая скорость входа (она задаётся полем «Вход, м/с» и пересчитывается решателем)." },
+          { key: "trail", label: "Длина следа", min: 0.4, max: 2.5, step: 0.1, fmt: (v: number) => `${v.toFixed(1)}×`, tip: "Длина светящегося хвоста вдоль каждой струи." },
+          { key: "puff", label: "Размер сгустков", min: 0.5, max: 2.5, step: 0.1, fmt: (v: number) => `${v.toFixed(1)}×`, tip: "Размер мягких объёмных точек-«сгустков», бегущих по струям." },
+          { key: "glow", label: "Яркость", min: 0.4, max: 1.6, step: 0.05, fmt: (v: number) => `${v.toFixed(2)}×`, tip: "Множитель яркости линий и сгустков (аддитивное свечение)." },
+        ] as const).map((row) => (
+          <label key={row.key} title={row.tip} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <span style={{ width: 132, flex: "none" }}>{row.label}</span>
+            <input
+              type="range"
+              min={row.min}
+              max={row.max}
+              step={row.step}
+              value={viz[row.key]}
+              onChange={(e) => setViz({ [row.key]: Number(e.target.value) } as Partial<typeof viz>)}
+              style={{ flex: 1 }}
+            />
+            <span className="sub" style={{ width: 46, flex: "none", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{row.fmt(viz[row.key])}</span>
+          </label>
+        ))}
+        <div className="sub">Настройки только для рендера: на расчёт и физику не влияют.</div>
       </div>
 
       <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "grid", gap: 8 }}>

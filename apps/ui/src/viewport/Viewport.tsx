@@ -129,6 +129,7 @@ export function ViewportPanel() {
   const volume = useFlow((s) => s.volume);
   const simRunning = useFlow((s) => s.simRunning);
   const tunnelPose = useFlow((s) => s.tunnelPose);
+  const viz = useFlow((s) => s.viz);
   const jointPoses = useUi((s) => s.joints);
   const prevMode = useRef(viewMode);
   useEffect(() => {
@@ -348,6 +349,10 @@ export function ViewportPanel() {
     // и восстановится при повторном включении).
     scene.setFlowVolume(windTunnelMode ? volume : null);
   }, [volume, ready, windTunnelMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setFlowOptions(viz);
+  }, [viz, ready]);
 
   useEffect(() => {
     const scene = sceneRef.current;

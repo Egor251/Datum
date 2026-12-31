@@ -27,6 +27,22 @@ export interface TunnelPose {
   rotate: [number, number, number];
 }
 
+/** Настройки рендера объёмного потока (чисто визуальные, на расчёт не влияют). */
+export interface FlowViz {
+  /** Число струй/семян (плотность линий). */
+  density: number;
+  /** Множитель скорости анимации (не физическая скорость входа). */
+  speed: number;
+  /** Длина светящегося следа вдоль струи. */
+  trail: number;
+  /** Множитель размера мягких объёмных сгустков. */
+  puff: number;
+  /** Множитель яркости. */
+  glow: number;
+}
+
+export const DEFAULT_FLOW_VIZ: FlowViz = { density: 1100, speed: 1, trail: 1, puff: 1, glow: 1 };
+
 export interface FlowFrame {
   t: number;
   url: string;
@@ -68,9 +84,11 @@ interface FlowState {
   error: string | null;
   tunnel: TunnelConfig;
   tunnelPose: TunnelPose;
+  viz: FlowViz;
   announce: (n: FlowNotice) => void;
   setTunnel: (t: Partial<TunnelConfig>) => void;
   setTunnelPose: (p: Partial<TunnelPose> | TunnelPose) => void;
+  setViz: (p: Partial<FlowViz>) => void;
   setSimRunning: (v: boolean) => void;
   open: () => Promise<void>;
   loadParticles3d: (url: string) => Promise<void>;
@@ -94,8 +112,10 @@ export const useFlow = create<FlowState>((set, get) => ({
   error: null,
   tunnel: { length: 600, width: 200, height: 200, inletMps: 10 },
   tunnelPose: { move: [0, 0, 0], rotate: [0, 0, 0] },
+  viz: { ...DEFAULT_FLOW_VIZ },
   announce: (notice) => set({ notice, error: null }),
   setTunnel: (t) => set((s) => ({ tunnel: { ...s.tunnel, ...t } })),
+  setViz: (p) => set((s) => ({ viz: { ...s.viz, ...p } })),
   setTunnelPose: (p) => set((s) => ({
     tunnelPose: {
       move: (p as Partial<TunnelPose>).move ?? s.tunnelPose.move,
