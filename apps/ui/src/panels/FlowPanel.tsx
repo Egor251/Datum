@@ -16,7 +16,7 @@ export function FlowPanel() {
   const [gamma, setGamma] = useState(2.0);
   const [alpha, setAlpha] = useState(0.5);
   const [nu, setNu] = useState(0.02);
-  const [solver, setSolver] = useState<'viewport3d'|'lbm3d'|'auto'|'lbm2d'|'potential2d'|'synthetic'>('lbm3d');
+  const [solver, setSolver] = useState<'viewport3d'|'lbm3d'|'xlb3d'|'auto'|'lbm2d'|'potential2d'|'synthetic'>('lbm3d');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const playback = useFlow((s) => s.playback);
@@ -166,8 +166,8 @@ export function FlowPanel() {
           </button>
         </div>
         <div className="sub">
-          Реальный 3D расчёт: LBM D3Q19 (Rust) по геометрии модели в объёме аэротрубы.
-          Результат — цветные объёмные струи (цвет по скорости) прямо в 3D-виде.
+          Реальный 3D расчёт по геометрии модели в объёме аэротрубы: встроенный Rust LBM D3Q19
+          или XLB (JAX/Warp). Результат — цветные объёмные струи (цвет по скорости) прямо в 3D-виде.
           LBM 2D / Potential / Synthetic — упрощённые preview. Для drag: Move/Rotate (M/R).
         </div>
       </div>
@@ -187,7 +187,8 @@ export function FlowPanel() {
           <span style={{ width: 110 }}>Солвер</span>
           <select value={solver} onChange={(e) => setSolver(e.target.value as any)} style={{ flex: 1 }}>
             <option value="viewport3d">3D частицы (viewport, быстрый preview)</option>
-            <option value="lbm3d">LBM 3D (Navier-Stokes, Rust)</option>
+            <option value="lbm3d">LBM 3D (Navier-Stokes, Rust, быстро)</option>
+            <option value="xlb3d">XLB 3D (JAX/Warp LBM, Apache-2.0)</option>
             <option value="auto">Auto (LBM2D / synthetic)</option>
             <option value="lbm2d">LBM 2D (сечение детали)</option>
             <option value="potential2d">Potential 2D (сечение, preview)</option>

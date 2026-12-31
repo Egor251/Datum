@@ -181,7 +181,7 @@ async def cfd_sim(
     project: Project,
     part: Annotated[str | None, Arg(help="Деталь для обтекания (берётся сечение XY по середине Z)")] = None,
     pose: Annotated[str, Arg(help="Поза модели как в окне: print (с placement.yaml) | assembly (без placement)")] = "print",
-    solver: Annotated[str, Arg(help="auto|synthetic|lbm2d|potential2d|lbm3d")] = "auto",
+    solver: Annotated[str, Arg(help="auto|synthetic|lbm2d|potential2d|lbm3d|xlb3d")] = "auto",
     frames: Annotated[int, Arg(help="Количество кадров")] = 24,
     gamma: Annotated[float, Arg(help="Циркуляция (synthetic режим)")] = 2.0,
     alpha: Annotated[float, Arg(help="Сжатие/втяжка (synthetic режим)")] = 0.5,
@@ -412,11 +412,7 @@ async def cfd_sim(
             except Exception:
                 pass
 
-            exe = os.environ.get("DATUM_WINDTUNNEL_LBM")
-            if not exe:
-                repo = Path(__file__).resolve().parents[3]
-                guess = repo / "tools" / "windtunnel-lbm" / "target" / "release" / "windtunnel-lbm.exe"
-                exe = str(guess) if guess.exists() else "windtunnel-lbm"
+            repo = Path(__file__).resolve().parents[3]
 
             # Lattice inlet is a numerical parameter, not a physical m/s value:
             # keep it in the stable range of the D3Q19 solver.
@@ -428,13 +424,48 @@ async def cfd_sim(
             # keep the preview interactive on a laptop CPU.
             m_ext = max(float(mb[1][a] - mb[0][a]) for a in range(3))
             domain_ext = max(L, W, H)
-            res = int(max(120, min(168, round(domain_ext / max(m_ext / 11.0, 1e-6)))))
+
+            # Two real 3D engines share the same STL/bounds/field contract:
+            #  - lbm3d:  native Rust D3Q19 (fast, rayon-parallel)
+            #  - xlb3d:  Autodesk XLB D3Q19 via JAX/Warp in a dedicated venv
+            #            (tools/xlb-lbm/.venv; see tools/xlb-lbm/requirements.txt)
+            if solver_name == "xlb3d":
+                xlb_py = os.environ.get("DATUM_XLB_PYTHON") or str(
+                    repo / "tools" / "xlb-lbm" / ".venv" / "Scripts" / "python.exe"
+                )
+                xlb_run = repo / "tools" / "xlb-lbm" / "run_xlb.py"
+                if not Path(xlb_py).exists() or not xlb_run.exists():
+                    raise RuntimeError(
+                        "XLB 3D (xlb3d) не установлен: нужен интерпретатор "
+                        f"{xlb_py} и {xlb_run}. Создай отдельный venv и поставь "
+                        "зависимости из tools/xlb-lbm/requirements.txt "
+                        "(переменная DATUM_XLB_PYTHON может указать другой python)."
+                    )
+                # JAX/XLA + Python: чуть грубее сетка и короче прогон по умолчанию,
+                # чтобы расчёт оставался интерактивным на CPU.
+                res = int(max(80, min(128, round(domain_ext / max(m_ext / 9.0, 1e-6)))))
+                engine_prefix = [xlb_py, str(xlb_run)]
+                run_timeout = 1800
+                engine_exe = xlb_py
+            else:
+                exe = os.environ.get("DATUM_WINDTUNNEL_LBM")
+                if not exe:
+                    guess = repo / "tools" / "windtunnel-lbm" / "target" / "release" / "windtunnel-lbm.exe"
+                    exe = str(guess) if guess.exists() else "windtunnel-lbm"
+                res = int(max(120, min(168, round(domain_ext / max(m_ext / 11.0, 1e-6)))))
+                engine_prefix = [exe]
+                run_timeout = 600
+                engine_exe = exe
+
+            bounds_csv = ",".join(f"{v:.4f}" for v in bounds)
+            bounds_args = [f"--bounds={bounds_csv}"] if solver_name == "xlb3d" else ["--bounds", bounds_csv]
 
             with tempfile.TemporaryDirectory(prefix="datum-lbm3d-") as td:
                 td = Path(td)
                 cmd = [
-                    exe, "--stl", str(stl_path), "--out", str(td),
-                    "--bounds", ",".join(f"{v:.4f}" for v in bounds),
+                    *engine_prefix,
+                    "--stl", str(stl_path), "--out", str(td),
+                    *bounds_args,
                     "--res", str(res),
                     "--inlet", f"{inlet_lat:.4f}",
                     "--steps", str(max(200, n * 15)),
@@ -445,10 +476,10 @@ async def cfd_sim(
                 try:
                     import json as _json, time as _time
                     with Path(r"C:\Temp\datum-cfd.log").open("a", encoding="utf-8") as _f:
-                        _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.exec", "exe": exe, "cmd": cmd}, ensure_ascii=False) + "\n")
+                        _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.exec", "engine": solver_name, "exe": engine_exe, "cmd": cmd}, ensure_ascii=False) + "\n")
                 except Exception:
                     pass
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=run_timeout)
                 try:
                     import json as _json, time as _time
                     with Path(r"C:\Temp\datum-cfd.log").open("a", encoding="utf-8") as _f:
@@ -473,16 +504,20 @@ async def cfd_sim(
                 field_path = td / "field.json"
                 vtk_path = td / "velocity.vtk"
                 if field_path.exists():
-                    field_digest = pr.cache.put_blob(field_path.read_bytes(), "json", kind="cfd-field", meta={"solver": "lbm3d", "part": part, "dx": meta.get("dx")})
+                    field_digest = pr.cache.put_blob(field_path.read_bytes(), "json", kind="cfd-field", meta={"solver": solver_name, "part": part, "dx": meta.get("dx")})
                 if vtk_path.exists():
-                    vtk_digest = pr.cache.put_blob(vtk_path.read_bytes(), "vtk", kind="cfd-vtk", meta={"solver": "lbm3d", "part": part})
+                    vtk_digest = pr.cache.put_blob(vtk_path.read_bytes(), "vtk", kind="cfd-vtk", meta={"solver": solver_name, "part": part})
                 if not isinstance(particles, list) or len(particles) == 0:
-                    raise RuntimeError(f"LBM3D вернул пустой playback (frames={len(particles) if isinstance(particles, list) else type(particles).__name__}). Проверь STL/деталь.")
-                playback = {"kind": "cfd3d", "solver": "lbm3d-d3q19", "mode": "lbm3d-navier-stokes", "part": part, "pose": pose_norm, "tunnel": tunnel, "bounds": bounds, "meta": meta, "frames": particles}
-                pd = pr.cache.put_blob(_json.dumps(playback).encode("utf-8"), "json", kind="cfd3d-playback", meta={"part": part})
+                    raise RuntimeError(f"{solver_name} вернул пустой playback (frames={len(particles) if isinstance(particles, list) else type(particles).__name__}). Проверь STL/деталь.")
+                engine_solver = str(meta.get("solver") or "lbm3d-d3q19")
+                playback = {"kind": "cfd3d", "solver": engine_solver, "mode": "lbm3d-navier-stokes", "engine": solver_name, "part": part, "pose": pose_norm, "tunnel": tunnel, "bounds": bounds, "meta": meta, "frames": particles}
+                pd = pr.cache.put_blob(_json.dumps(playback).encode("utf-8"), "json", kind="cfd3d-playback", meta={"part": part, "engine": solver_name})
                 pp = meta.get("pressure_proxy") or {}
+                elapsed = meta.get("elapsed_sec")
                 report = (
-                    f"3D LBM (D3Q19): parts={part or 'all'} ({pose_norm}), "
+                    f"3D LBM ({engine_solver}"
+                    + (f", {elapsed:.0f} c" if isinstance(elapsed, (int, float)) else "")
+                    + f"): parts={part or 'all'} ({pose_norm}), "
                     f"тоннель {L:.0f}x{W:.0f}x{H:.0f} мм, сетка {meta.get('nx')}x{meta.get('ny')}x{meta.get('nz')} (dx={meta.get('dx'):.2f} мм), "
                     f"ячеек модели={meta.get('solid_cells')}, шагов={meta.get('steps')}, кадров={len(particles)}; "
                     f"давление: перед моделью={float(pp.get('front_face', 0.0)):.4f}, позади={float(pp.get('downstream', 0.0)):.4f} "
@@ -503,8 +538,9 @@ async def cfd_sim(
                     "vtk": ({"url": f"/obj/{vtk_digest}.vtk"} if vtk_digest else None),
                     "meta": meta,
                     "assumes": [
-                        "3D D3Q19 LBM solver (incompressible Navier-Stokes approximation).",
+                        f"3D D3Q19 LBM solver ({engine_solver}; incompressible Navier-Stokes approximation).",
                         "Voxelized STL obstacle inside the tunnel box, uniform grid, bounce-back walls, velocity inlet / pressure outlet.",
+                        *(["XLB engine: BGK collision via JAX CPU backend in tools/xlb-lbm/.venv."] if solver_name == "xlb3d" else []),
                         "Grid is coarse and lattice units are not physical m/s: visualization / engineering preview quality, not certified CFD.",
                     ],
                     "events": [{"t": "cfd.result", "url": f"/obj/{pd}.json", "frames": len(particles)}],
@@ -512,7 +548,7 @@ async def cfd_sim(
                 }
 
         try:
-            if solver_name == "lbm3d":
+            if solver_name in ("lbm3d", "xlb3d"):
                 result = run_lbm3d()
                 try:
                     import json as _json, time as _time
@@ -563,8 +599,8 @@ async def cfd_sim(
                     _f.write(_json.dumps({"ts": _time.time(), "op": "cfd_sim.error", "solver": solver_name, "part": part, "error": str(e)}, ensure_ascii=False) + "\n")
             except Exception:
                 pass
-            # For explicit 3D solver, don't hide the error behind synthetic fallback.
-            if solver_name == "lbm3d":
+            # For explicit 3D solvers, don't hide the error behind synthetic fallback.
+            if solver_name in ("lbm3d", "xlb3d"):
                 raise
             assumptions.append(f"Fallback to synthetic preview: {e}")
             record, mode, a2 = run_synthetic(); assumptions += a2
