@@ -8,13 +8,16 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { StartResult } from "../main/agent";
 import type { AgentKind, AgentSettings, SaveAgentSettingsResult } from "../main/agent-settings";
 
-export type OCEvent =
+export type OCAttachment = { name: string; dataUrl?: string; path?: string };
+
+export type OCEvent = (
   | { type: "text"; text: string; sessionID?: string }
   | { type: "tool"; name: string; status: string; input?: string; sessionID?: string }
   | { type: "step_start"; sessionID?: string }
   | { type: "step_finish"; sessionID?: string }
   | { type: "error"; message: string }
-  | { type: "done"; code: number; sessionID?: string };
+  | { type: "done"; code: number; sessionID?: string }
+) & { runId?: number };
 
 const agent = {
   settings: () => ipcRenderer.invoke("datum:agent:settings") as Promise<AgentSettings>,
@@ -40,7 +43,7 @@ const agent = {
     return () => ipcRenderer.removeListener("datum:agent:exit", listener);
   },
   // OpenCode native chat (no xterm)
-  ocSend: (prompt: string, opts?: { model?: string; agent?: string }) => ipcRenderer.invoke("datum:opencode:send", prompt, opts) as Promise<{ ok: true } | { ok: false; error: string }>,
+  ocSend: (prompt: string, opts?: { model?: string; agent?: string; files?: OCAttachment[] }) => ipcRenderer.invoke("datum:opencode:send", prompt, opts) as Promise<{ ok: true; runId?: number } | { ok: false; error: string }>,
   ocAbort: () => ipcRenderer.invoke("datum:opencode:abort") as Promise<{ ok: boolean; error?: string }>,
   ocReset: () => ipcRenderer.invoke("datum:opencode:reset") as Promise<{ ok: boolean; error?: string }>,
   ocStatus: () => ipcRenderer.invoke("datum:opencode:status") as Promise<{ busy: boolean; sessionID: string | null }>,

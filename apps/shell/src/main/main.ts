@@ -428,16 +428,27 @@ ipcMain.on("datum:agent:stop", () => { agent.stop(); ocChat.abort(); });
   ipcMain.handle("datum:api:reset", () => { apiAgent.reset(); return { ok: true }; });
 
 ipcMain.handle("datum:opencode:send", (event, prompt: unknown, opts?: unknown) => {
-  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "???? ?? ??????." };
-  if (typeof prompt !== "string" || !prompt.trim()) return { ok: false, error: "?????? ??????." };
+  if (!isDatumWindow(event) || !handshake) return { ok: false, error: "Нет доступа к проекту." };
   const o = (opts && typeof opts === "object") ? (opts as Record<string, unknown>) : {};
+  const files = Array.isArray(o.files)
+    ? (o.files as unknown[]).map((f) => {
+        const r = (f && typeof f === "object" ? f : {}) as Record<string, unknown>;
+        return {
+          name: typeof r.name === "string" ? r.name : "image",
+          dataUrl: typeof r.dataUrl === "string" ? r.dataUrl : undefined,
+          path: typeof r.path === "string" ? r.path : undefined,
+        };
+      }).filter((f) => f.dataUrl || f.path)
+    : [];
+  const text = typeof prompt === "string" ? prompt : "";
+  if (!text.trim() && files.length === 0) return { ok: false, error: "Сообщение пустое." };
   const model = typeof o.model === "string" && o.model.trim() ? o.model.trim() : undefined;
   const agent = typeof o.agent === "string" && o.agent.trim() ? o.agent.trim() : undefined;
   return ocChat.send(
-    prompt,
+    text,
     { port: handshake.port, token: handshake.token, project: handshake.project },
     loadAgentSettings(),
-    { model, agent },
+    { model, agent, files },
     (ev) => win?.webContents.send("datum:opencode:event", ev),
   );
 });

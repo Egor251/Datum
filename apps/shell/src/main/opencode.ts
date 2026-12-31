@@ -76,6 +76,7 @@ export class OpenCodeChat {
   private dir: string | null = null;
   private sessionID: string | null = null;
   private buffer = "";
+  private runSeq = 0;
   private projectConfigPath: string | null = null;
   private projectConfigBackup: string | null = null;
   private projectConfigExisted = false;
@@ -150,9 +151,9 @@ export class OpenCodeChat {
     prompt: string,
     endpoint: { port: number; token: string; project: string },
     settings: AgentSettings,
-    opts: { model?: string; agent?: string },
+    opts: { model?: string; agent?: string; files?: { name: string; dataUrl?: string; path?: string }[] },
     onEvent: (ev: OCEvent) => void,
-  ): { ok: true } | { ok: false; error: string } {
+  ): { ok: true; runId: number } | { ok: false; error: string } {
     if (this.proc) return { ok: false, error: "OpenCode уже отвечает." };
     const command = findOpencode();
     if (!command) return { ok: false, error: "OpenCode не найден. Установите CLI или задайте путь через DATUM_OPENCODE." };
@@ -166,10 +167,42 @@ export class OpenCodeChat {
       env.DATUM_HANDSHAKE = path.join(this.dir!, "handshake.json");
       delete env.OPENCODE_CONFIG_CONTENT;
 
+      // Вложения (изображения): CLI принимает повторяемый --file/-f. Картинки из
+      // renderer приходят dataURL — сохраняем их в каталог чата; пути с диска
+      // используем как есть.
+      const attachPaths: string[] = [];
+      const files = Array.isArray(opts.files) ? opts.files : [];
+      if (files.length) {
+        const upDir = path.join(this.dir!, "uploads");
+        fs.mkdirSync(upDir, { recursive: true });
+        files.forEach((f, i) => {
+          try {
+            if (f.path && fs.existsSync(f.path)) { attachPaths.push(f.path); return; }
+            const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(f.dataUrl ?? "");
+            if (!m) return;
+            const mime = m[1] || "image/png";
+            const ext = (f.name && /\.[a-z0-9]{2,5}$/i.exec(f.name)?.[0])
+              || (mime.includes("jpeg") ? ".jpg" : mime.includes("webp") ? ".webp" : mime.includes("gif") ? ".gif" : ".png");
+            const safe = `att_${Date.now()}_${i}${ext}`.replace(/[^\w.\-]/g, "_");
+            const target = path.join(upDir, safe);
+            const b64 = m[2] ? m[3] : Buffer.from(decodeURIComponent(m[3]), "utf8").toString("base64");
+            fs.writeFileSync(target, Buffer.from(b64, "base64"));
+            attachPaths.push(target);
+          } catch { /* пропускаем битое вложение, не валим отправку */ }
+        });
+      }
+
+      const runId = ++this.runSeq;
+      const emit = (ev: OCEvent) => {
+        const out: OCEvent & { runId: number } = { ...ev, runId };
+        onEvent(out);
+      };
+
       const args = ["run", "--format", "json", "--auto"];
       if (this.sessionID) { args.push("--session", this.sessionID); }
       if (opts.model) { args.push("--model", opts.model); }
       if (opts.agent) { args.push("--agent", opts.agent); }
+      for (const fp of attachPaths) { args.push("--file", fp); }
       // Inject Datum project context so the agent prefers Datum MCP by default.
       const finalPrompt =
         `[Контекст Datum: текущий проект ${endpoint.project}.
@@ -201,7 +234,7 @@ export class OpenCodeChat {
         // text
         if (type === "text" || (type === "part" && part?.type === "text")) {
           const text = part?.text ?? obj.text ?? "";
-          if (text) onEvent({ type: "text", text, sessionID: sid });
+          if (text) emit({ type: "text", text, sessionID: sid });
           return;
         }
 
@@ -217,26 +250,26 @@ export class OpenCodeChat {
               if (input.length > 300) input = input.slice(0, 300) + "…";
             } catch { input = String(rawInput); }
           }
-          onEvent({ type: "tool", name, status: typeof st === "string" ? st : "", input: input || undefined, sessionID: sid });
+          emit({ type: "tool", name, status: typeof st === "string" ? st : "", input: input || undefined, sessionID: sid });
           return;
         }
 
-        if (type === "step_start") { onEvent({ type: "step_start", sessionID: sid }); return; }
-        if (type === "step_finish") { onEvent({ type: "step_finish", sessionID: sid }); return; }
+        if (type === "step_start") { emit({ type: "step_start", sessionID: sid }); return; }
+        if (type === "step_finish") { emit({ type: "step_finish", sessionID: sid }); return; }
 
         if (type === "error") {
           const msg = obj.error?.message ?? obj.message ?? part?.message ?? "Ошибка OpenCode";
-          onEvent({ type: "error", message: String(msg) });
+          emit({ type: "error", message: String(msg) });
           return;
         }
 
         if (type === "message" && obj.role === "assistant" && typeof obj.content === "string") {
-          onEvent({ type: "text", text: obj.content, sessionID: sid });
+          emit({ type: "text", text: obj.content, sessionID: sid });
           return;
         }
         if ((type === "assistant" || type === "message") && obj.message?.content && Array.isArray(obj.message.content)) {
           for (const c of obj.message.content) {
-            if (c?.type === "text" && typeof c.text === "string" && c.text) onEvent({ type: "text", text: c.text, sessionID: sid });
+            if (c?.type === "text" && typeof c.text === "string" && c.text) emit({ type: "text", text: c.text, sessionID: sid });
           }
           return;
         }      };
@@ -253,20 +286,20 @@ export class OpenCodeChat {
       proc.stderr.on("data", (chunk: Buffer) => {
         // forward as error-ish text? keep quiet to avoid noise; but log useful bits
         const s = chunk.toString("utf8").trim();
-        if (s) onEvent({ type: "error", message: s });
+        if (s) emit({ type: "error", message: s });
       });
       proc.on("error", (e) => {
         if (this.proc === proc) this.proc = null;
-        onEvent({ type: "error", message: e.message });
-        onEvent({ type: "done", code: 1, sessionID: this.sessionID ?? undefined });
+        emit({ type: "error", message: e.message });
+        emit({ type: "done", code: 1, sessionID: this.sessionID ?? undefined });
       });
       proc.on("close", (code) => {
         if (this.buffer.trim()) { handleLine(this.buffer); this.buffer = ""; }
         if (this.proc === proc) this.proc = null;
-        onEvent({ type: "done", code: code ?? 0, sessionID: this.sessionID ?? undefined });
+        emit({ type: "done", code: code ?? 0, sessionID: this.sessionID ?? undefined });
       });
 
-      return { ok: true };
+      return { ok: true, runId };
     } catch (e) {
       this.proc = null;
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
