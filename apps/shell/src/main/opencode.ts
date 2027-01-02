@@ -28,6 +28,17 @@ export type OCEvent =
   | { type: "error"; message: string }
   | { type: "done"; code: number; sessionID?: string };
 
+/**
+ * Поток JSON-событий пишется в temp-лог только по явному включению
+ * DATUM_OPENCODE_DEBUG=1: в обычном запуске это и блокирующий appendFileSync
+ * на каждом событии, и неограниченный рост файла с чувствительным текстом.
+ */
+const OC_DEBUG = process.env.DATUM_OPENCODE_DEBUG === "1" || process.env.DATUM_OPENCODE_DEBUG === "true";
+function debugEvent(line: string): void {
+  if (!OC_DEBUG) return;
+  try { fs.appendFileSync(path.join(os.tmpdir(), "datum-opencode-events.log"), line + "\n", "utf8"); } catch { /* ignore */ }
+}
+
 function canExecute(file: string): boolean {
   try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
 }
@@ -223,7 +234,7 @@ export class OpenCodeChat {
       const handleLine = (line: string) => {
         const t = line.trim();
         if (!t) return;
-        try { fs.appendFileSync(path.join(os.tmpdir(), "datum-opencode-events.log"), t + "\n", "utf8"); } catch {}
+        debugEvent(t);
         let obj: any;
         try { obj = JSON.parse(t); } catch { return; }
         if (obj.sessionID && typeof obj.sessionID === "string") this.sessionID = obj.sessionID;
@@ -284,9 +295,18 @@ export class OpenCodeChat {
         }
       });
       proc.stderr.on("data", (chunk: Buffer) => {
-        // forward as error-ish text? keep quiet to avoid noise; but log useful bits
-        const s = chunk.toString("utf8").trim();
-        if (s) emit({ type: "error", message: s });
+        // stderr у `opencode run` содержит и ворнинги MCP/сервиса: не превращаем
+        // каждый чанк в красную ошибку UI. Показываем только строки, похожие на
+        // реальный сбой; полный stderr пишется в отладочный лог при OC_DEBUG.
+        const s = chunk.toString("utf8");
+        if (OC_DEBUG) debugEvent("[stderr] " + s.trim());
+        for (const raw of s.split(/\r?\n/)) {
+          const line = raw.trim();
+          if (!line || line.length > 400) continue;
+          if (/\b(error|fatal|exception|failed|unauthorized|forbidden|rate[- ]?limit|invalid|cannot)\b/i.test(line)) {
+            emit({ type: "error", message: line });
+          }
+        }
       });
       proc.on("error", (e) => {
         if (this.proc === proc) this.proc = null;

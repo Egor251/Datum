@@ -13,6 +13,7 @@
  * не нашли или не разобрали — числа просто нет. Модуль без импорта electron.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 export interface ContextSize {
@@ -27,8 +28,14 @@ const TAIL_BYTES = 512 * 1024;
 
 /** Каталог сессий Claude Code для проекта. */
 export function sessionDir(project: string, env: NodeJS.ProcessEnv = process.env): string {
-  const base = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude");
-  return path.join(base, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+  // На Windows HOME обычно не задан — Claude Code использует USERPROFILE.
+  // os.homedir() — последний резерв (учитывает USERPROFILE/profiledirectory).
+  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const base = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+  const dir = path.join(base, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+  // Единый формат с "/" и на Windows: fs принимает такие пути, а строка
+  // предсказуема для логов/тестов (path.join на Windows вернул бы "\".
+  return dir.split(path.sep).join("/");
 }
 
 /** Расход последнего хода главного агента из хвоста журнала (строки JSON). */

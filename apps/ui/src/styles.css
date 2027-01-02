@@ -1512,6 +1512,14 @@ kbd {
   padding: 6px 10px;
   font-size: 13px;
 }
+
+/* Вращение иконки загрузки (кнопки обновления и т.п.). */
+@keyframes datum-spin {
+  to { transform: rotate(360deg); }
+}
+.spin {
+  animation: datum-spin 0.9s linear infinite;
+}
 .sim-notice .good { color: var(--good); }
 .sim-notice .bad { color: var(--bad); }
 .sim-player {
