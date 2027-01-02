@@ -231,6 +231,22 @@ export class OpenCodeChat {
       this.proc = proc;
       this.buffer = "";
 
+      // Сторож полного молчания: долгая генерация/инструмент шлёт события и
+      // сбрасывает таймер; 15 минут без единого байта означает зависание CLI
+      // (например, незакрывшийся потомок MCP держит дескрипторы). Убиваем —
+      // close дошлёт done, и очередь UI не останется висеть навсегда.
+      const IDLE_MS = 15 * 60_000;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      const armIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          emit({ type: "error", message: "OpenCode не отвечал 15 минут — процесс остановлен по таймауту простоя." });
+          try { proc.kill(); } catch { /* уже завершился */ }
+        }, IDLE_MS);
+      };
+      const clearIdle = () => { if (idleTimer) clearTimeout(idleTimer); idleTimer = null; };
+      armIdle();
+
       const handleLine = (line: string) => {
         const t = line.trim();
         if (!t) return;
@@ -286,6 +302,7 @@ export class OpenCodeChat {
         }      };
 
       proc.stdout.on("data", (chunk: Buffer) => {
+        armIdle();
         this.buffer += chunk.toString("utf8");
         let idx;
         while ((idx = this.buffer.indexOf("\n")) >= 0) {
@@ -295,6 +312,7 @@ export class OpenCodeChat {
         }
       });
       proc.stderr.on("data", (chunk: Buffer) => {
+        armIdle();
         // stderr у `opencode run` содержит и ворнинги MCP/сервиса: не превращаем
         // каждый чанк в красную ошибку UI. Показываем только строки, похожие на
         // реальный сбой; полный stderr пишется в отладочный лог при OC_DEBUG.
@@ -309,11 +327,13 @@ export class OpenCodeChat {
         }
       });
       proc.on("error", (e) => {
+        clearIdle();
         if (this.proc === proc) this.proc = null;
         emit({ type: "error", message: e.message });
         emit({ type: "done", code: 1, sessionID: this.sessionID ?? undefined });
       });
       proc.on("close", (code) => {
+        clearIdle();
         if (this.buffer.trim()) { handleLine(this.buffer); this.buffer = ""; }
         if (this.proc === proc) this.proc = null;
         emit({ type: "done", code: code ?? 0, sessionID: this.sessionID ?? undefined });
