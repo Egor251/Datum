@@ -12,12 +12,21 @@ afterEach(() => fs.rmSync(config, { recursive: true, force: true }));
 describe("настройки агента", () => {
   it("запоминает выбранный агент и адрес с портом, включая стандартный порт", () => {
     const env = { XDG_CONFIG_HOME: config };
-    expect(loadAgentSettings(env)).toEqual({ kind: "claude", proxy: null });
-    const settings = { kind: "codex", proxy: "https://[::1]:443" };
+    // `api` (настройки OpenAI-совместимого чата) — обязательное поле по умолчанию.
+    expect(loadAgentSettings(env)).toEqual({ kind: "claude", proxy: null, api: null });
+    const settings = { kind: "codex" as const, proxy: "https://[::1]:443" };
+    const full = { ...settings, api: null };
     expect(saveAgentSettings({ ...settings, proxy: " https://[::1]:443/ " }, env))
-      .toEqual({ ok: true, settings });
-    expect(loadAgentSettings(env)).toEqual(settings);
-    expect(fs.statSync(path.join(config, "datum", "agent.json")).mode & 0o777).toBe(0o600);
+      .toEqual({ ok: true, settings: full });
+    expect(loadAgentSettings(env)).toEqual(full);
+    const mode = fs.statSync(path.join(config, "datum", "agent.json")).mode & 0o777;
+    // POSIX: файл с токенами/ключами должен быть 0600. На Windows биты chmod
+    // не отражают ACL, поэтому проверяем только наличие файла и owner-биты RW.
+    if (process.platform === "win32") {
+      expect(mode & 0o600).toBe(0o600);
+    } else {
+      expect(mode).toBe(0o600);
+    }
   });
 
   it("отклоняет неизвестный CLI, прокси с учётными данными и URL без порта", () => {
