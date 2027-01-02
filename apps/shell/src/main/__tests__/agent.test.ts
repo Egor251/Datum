@@ -58,8 +58,10 @@ beforeEach(() => {
   spawnError = null;
   runtime = fs.mkdtempSync(path.join(os.tmpdir(), "datum-agent-"));
   process.env.XDG_RUNTIME_DIR = runtime;
-  process.env.DATUM_CLAUDE = "/bin/sh";               // существует; не запускается
-  process.env.DATUM_CODEX = "/bin/sh";
+  // Существующий исполняемый файл на ЛЮБОЙ ОС: проверка findAgent/canExecute
+  // проходит и на Windows (где нет /bin/sh), а сам pty-spawn замокан ниже.
+  process.env.DATUM_CLAUDE = process.execPath;
+  process.env.DATUM_CODEX = process.execPath;
 });
 afterEach(() => {
   process.env = { ...saved };
@@ -143,8 +145,18 @@ describe("агент", () => {
       "-I", "-m", "datum.tools.codex_adapter", "launch", process.env.DATUM_CODEX, handshake, pluginDir,
     ]);
     expect(pty.args.join(" ")).not.toContain(project.token);
-    expect(fs.statSync(handshake).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(handshake)).mode & 0o777).toBe(0o700);
+    // POSIX требует 0600/0700; на Windows chmod-биты не отражают ACL — проверяем owner-биты.
+    const fileMode = fs.statSync(handshake).mode & 0o777;
+    const dirMode = fs.statSync(path.dirname(handshake)).mode & 0o777;
+    if (process.platform === "win32") {
+      // Биты chmod на Windows синтезируются: для файла достаточно owner RW,
+      // а у каталога X-биты ненадёжны — проверяем, что это существующий каталог.
+      expect(fileMode & 0o600).toBe(0o600);
+      expect(fs.statSync(path.dirname(handshake)).isDirectory()).toBe(true);
+    } else {
+      expect(fileMode).toBe(0o600);
+      expect(dirMode).toBe(0o700);
+    }
     expect(JSON.parse(fs.readFileSync(handshake, "utf8"))).toMatchObject(project);
     pty.exit(0);
     expect(agent.kind).toBeNull();
