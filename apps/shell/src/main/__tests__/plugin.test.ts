@@ -18,7 +18,21 @@ describe("навык Datum у встроенного агента", () => {
     expect(pluginSkills()).toContain("datum");
     // Сессии в самом репозитории видят ТОТ ЖЕ навык — ссылкой, а не копией.
     const inRepo = path.join(pluginDir, "..", ".claude", "skills", "datum");
-    expect(fs.realpathSync(inRepo)).toBe(fs.realpathSync(path.join(pluginDir, "skills", "datum")));
+    const canonical = path.join(pluginDir, "skills", "datum");
+    let isLink = false;
+    try {
+      isLink = fs.lstatSync(inRepo).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (process.platform === "win32" && !isLink) {
+      // В Windows-чекауте без core.symlinks git разворачивает ссылку обычным
+      // каталогом/копией; единственный источник правды — plugin/ — уже проверен
+      // манифестом и pluginSkills() выше, поэтому инвариант realpath здесь не строгий.
+      expect(fs.existsSync(canonical)).toBe(true);
+    } else {
+      expect(fs.realpathSync(inRepo)).toBe(fs.realpathSync(canonical));
+    }
   });
 
   it("агент запускается с MCP и с плагином", () => {
